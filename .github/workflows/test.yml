@@ -1,0 +1,36 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Pandabrew runs on macOS only, and the tests use plutil, bsdtar and xattr: test on macOS,
+    # on the oldest supported Node.js and the current LTS.
+    name: Test (Node ${{ matrix.node }})
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24', '26']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Prepare environment
+        uses: ./.github/actions/prepare
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Run Tests
+        run: pnpm test

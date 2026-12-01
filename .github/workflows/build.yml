@@ -1,0 +1,68 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Bun that compiles the standalone binary. Raise it together with the release workflow.
+  BUN_VERSION: 1.4.5
+
+jobs:
+  cli:
+    # Builds both things that are shipped and runs the end-to-end tests against each:
+    # the npm bundle on Node.js, and the standalone binary on Bun's runtime.
+    name: CLI bundle and binary
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Prepare environment
+        uses: ./.github/actions/prepare
+
+      - name: Build the npm bundle
+        run: pnpm build
+
+      - name: End-to-end tests against the npm bundle
+        run: pnpm exec vp test run tests/cli.test.ts
+        env:
+          PANDA_BIN: dist/bin.mjs
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Build the standalone binary
+        run: pnpm build:binary
+
+      - name: End-to-end tests against the standalone binary
+        run: pnpm exec vp test run tests/cli.test.ts
+        env:
+          PANDA_BIN: dist-bin/panda-darwin-arm64
+
+  site:
+    name: Site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Prepare environment
+        uses: ./.github/actions/prepare
+
+      - name: Build the site
+        run: pnpm site:build
+
+      - name: Check install.sh
+        run: sh -n website/public/install.sh
