@@ -46,105 +46,121 @@ export function registerDoctorCommand(cli: PandaCli): void {
  * A failed check never throws: the point of `doctor` is to show all of them at once.
  */
 async function diagnose(runtime: Runtime): Promise<Check[]> {
-  const checks: Check[] = []
-  const { paths } = runtime
+  const { check: token, github } = await checkToken(runtime)
+  return [
+    token,
+    await checkRegistry(runtime, github),
+    await checkAppFolder(runtime),
+    checkBinFolder(runtime),
+    await checkReceipts(runtime),
+  ]
+}
 
-  // GitHub token: without one, nothing else about GitHub can be checked.
-  let github: GitHubClient | undefined
+/** Finds the GitHub token and asks GitHub whose it is; without one, the Registry cannot be checked. */
+async function checkToken(
+  runtime: Runtime,
+): Promise<{ check: Check; github: GitHubClient | undefined }> {
   try {
     const { token, source } = await findToken(runtime.env)
-    github = new GitHubClient({
+    const github = new GitHubClient({
       token,
       apiUrl: runtime.env.PANDABREW_GITHUB_API_URL,
       uploadsUrl: runtime.env.PANDABREW_GITHUB_UPLOADS_URL,
     })
     const { login } = await github.getUser()
-    checks.push({ name: 'GitHub token', status: 'ok', detail: `${login}, from ${source}` })
+    return {
+      check: { name: 'GitHub token', status: 'ok', detail: `${login}, from ${source}` },
+      github,
+    }
   } catch (error) {
-    github = undefined
-    checks.push({ name: 'GitHub token', status: 'fail', detail: explain(error) })
+    return {
+      check: { name: 'GitHub token', status: 'fail', detail: explain(error) },
+      github: undefined,
+    }
   }
+}
 
-  const { registry } = await readConfig(paths)
+/** Checks that a Registry is registered, exists, and says how it may be used. */
+async function checkRegistry(runtime: Runtime, github: GitHubClient | undefined): Promise<Check> {
+  const name = 'Registry'
+  const { registry } = await readConfig(runtime.paths)
   if (registry === undefined) {
-    checks.push({
-      name: 'Registry',
+    return {
+      name,
       status: 'fail',
       detail: 'none registered; run `panda registry set <owner/repo>`',
-    })
-  } else if (github !== undefined) {
-    try {
-      const repo = await github.getRepo(registry)
-      if (repo === undefined) {
-        checks.push({
-          name: 'Registry',
-          status: 'fail',
-          detail: `${registry} does not exist, or the token cannot see it`,
-        })
-      } else {
-        const access = repo.canPush ? 'read and publish' : 'read only'
-        checks.push({
-          name: 'Registry',
-          status: repo.private ? 'ok' : 'warn',
-          detail: `${repo.fullName}, ${repo.private ? 'private' : 'public: anyone can download its Artifacts'}, ${access}`,
-        })
-      }
-    } catch (error) {
-      checks.push({ name: 'Registry', status: 'fail', detail: explain(error) })
     }
-  } else {
-    checks.push({
-      name: 'Registry',
-      status: 'warn',
-      detail: `${registry}, not checked without a token`,
-    })
   }
+  if (github === undefined)
+    return { name, status: 'warn', detail: `${registry}, not checked without a token` }
+  try {
+    const repo = await github.getRepo(registry)
+    if (repo === undefined) {
+      return {
+        name,
+        status: 'fail',
+        detail: `${registry} does not exist, or the token cannot see it`,
+      }
+    }
+    const visibility = repo.private ? 'private' : 'public: anyone can download its Artifacts'
+    const access = repo.canPush ? 'read and publish' : 'read only'
+    return {
+      name,
+      status: repo.private ? 'ok' : 'warn',
+      detail: `${repo.fullName}, ${visibility}, ${access}`,
+    }
+  } catch (error) {
+    return { name, status: 'fail', detail: explain(error) }
+  }
+}
 
-  const appDirWritable = await access(paths.appDir, constants.W_OK).then(
+/** Checks that Apps can be written to the folder they are installed to. */
+async function checkAppFolder(runtime: Runtime): Promise<Check> {
+  const { appDir } = runtime.paths
+  const writable = await access(appDir, constants.W_OK).then(
     () => true,
     () => false,
   )
-  checks.push(
-    appDirWritable
-      ? { name: 'App folder', status: 'ok', detail: paths.appDir }
-      : {
-          name: 'App folder',
-          status: 'fail',
-          detail: `${paths.appDir} is not writable; set PANDABREW_APP_DIR`,
-        },
-  )
+  return writable
+    ? { name: 'App folder', status: 'ok', detail: appDir }
+    : {
+        name: 'App folder',
+        status: 'fail',
+        detail: `${appDir} is not writable; set PANDABREW_APP_DIR`,
+      }
+}
 
-  const onPath = (runtime.env.PATH ?? '').split(':').includes(paths.binDir)
-  checks.push(
-    onPath
-      ? { name: 'Bin folder', status: 'ok', detail: `${paths.binDir}, on PATH` }
-      : {
-          name: 'Bin folder',
-          status: 'warn',
-          detail: `${paths.binDir} is not on PATH; installed Bins will not be found`,
-        },
-  )
+/** Checks that the folder Bins are linked into is on `PATH`. */
+function checkBinFolder(runtime: Runtime): Check {
+  const { binDir } = runtime.paths
+  const onPath = (runtime.env.PATH ?? '').split(':').includes(binDir)
+  return onPath
+    ? { name: 'Bin folder', status: 'ok', detail: `${binDir}, on PATH` }
+    : {
+        name: 'Bin folder',
+        status: 'warn',
+        detail: `${binDir} is not on PATH; installed Bins will not be found`,
+      }
+}
 
-  // Receipts whose App was removed by hand.
+/** Looks for Receipts whose App was removed by hand. */
+async function checkReceipts(runtime: Runtime): Promise<Check> {
   const receipts = await runtime.receipts.list()
   const gone: string[] = []
   for (const receipt of receipts) {
     for (const app of receipt.apps) if (!(await pathExists(app.path))) gone.push(app.path)
   }
-  checks.push(
-    gone.length === 0
-      ? {
-          name: 'Installed Packages',
-          status: 'ok',
-          detail: `${receipts.length} installed, all in place`,
-        }
-      : {
-          name: 'Installed Packages',
-          status: 'warn',
-          detail: `missing: ${gone.join(', ')}; reinstall with \`panda install\``,
-        },
-  )
-  return checks
+  return gone.length === 0
+    ? {
+        name: 'Installed Packages',
+        status: 'ok',
+        detail: `${receipts.length} installed, all in place`,
+      }
+    : {
+        name: 'Installed Packages',
+        status: 'warn',
+        detail: `missing: ${gone.join(', ')}; reinstall with \`panda install\``,
+      }
 }
 
 /** Turns a failure into one line for the check list. */

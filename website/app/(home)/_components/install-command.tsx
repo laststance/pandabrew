@@ -19,13 +19,7 @@ const COPIED_MS = 2000
  * @param props.command - The command to show and copy.
  * @param props.tone - `ink` on a light or dark ground, `field` on the bamboo band.
  */
-export function CommandLine({
-  command,
-  tone = 'ink',
-}: {
-  command: string
-  tone?: 'ink' | 'field'
-}) {
+function CommandLine({ command, tone = 'ink' }: { command: string; tone?: 'ink' | 'field' }) {
   const [copied, setCopied] = useState(false)
 
   // Put the label back after a moment; clear the timer when the pill goes away first.

@@ -15,7 +15,7 @@ export type FoundToken = {
  *
  * @returns The token, or `undefined` when `gh` is missing or not logged in.
  */
-export async function ghAuthToken(): Promise<string | undefined> {
+async function ghAuthToken(): Promise<string | undefined> {
   const result = await exec('gh', ['auth', 'token'], { timeoutMs: 10_000 })
   const token = result.stdout.trim()
   return result.code === 0 && token !== '' ? token : undefined

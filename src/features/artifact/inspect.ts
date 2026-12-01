@@ -40,6 +40,59 @@ export type Sources = {
   totalBytes: number
 }
 
+/** One path given to `panda publish`, recognised as an App or a Bin. */
+type ClassifiedSource = {
+  kind: 'app' | 'bin'
+  name: string
+  path: string
+  /** Only for an App. */
+  version: string | undefined
+  /** The file whose Mach-O header tells the architecture. */
+  executable: string | undefined
+}
+
+/**
+ * Decides whether a path is an App or a Bin and checks that it can be published.
+ *
+ * @param input - The path as the user typed it.
+ * @returns The kind, the resolved path and what is needed to read its architecture.
+ * @throws PandaError `INVALID_INPUT` when the path is missing or is neither an App nor an executable file.
+ */
+async function classifySource(input: string): Promise<ClassifiedSource> {
+  const resolved = await realpath(path.resolve(input)).catch(() => {
+    throw new PandaError('INVALID_INPUT', `${input} does not exist.`)
+  })
+  const name = path.basename(resolved)
+  const stats = await stat(resolved)
+
+  // An App: a folder whose name ends in ".app".
+  if (stats.isDirectory() && name.toLowerCase().endsWith('.app')) {
+    if (name.startsWith('-')) {
+      throw new PandaError(
+        'INVALID_INPUT',
+        `"${name}" starts with a dash; rename the App to publish it.`,
+      )
+    }
+    const info = await readAppInfo(resolved)
+    return { kind: 'app', name, path: resolved, version: info.version, executable: info.executable }
+  }
+  // A Bin: a regular file that can be executed.
+  if (stats.isFile()) {
+    if ((stats.mode & 0o111) === 0) {
+      throw new PandaError('INVALID_INPUT', `${input} is not executable.`, {
+        hint: `Run \`chmod +x ${input}\` first.`,
+      })
+    }
+    if (!BIN_NAME_PATTERN.test(name)) {
+      throw new PandaError('INVALID_INPUT', `"${name}" cannot be used as a command name.`, {
+        hint: 'Use letters, digits, ".", "_", "+" and "-", starting with a letter or digit.',
+      })
+    }
+    return { kind: 'bin', name, path: resolved, version: undefined, executable: resolved }
+  }
+  throw new PandaError('INVALID_INPUT', `${input} is neither an App (.app) nor an executable file.`)
+}
+
 /**
  * Looks at the paths given to `panda publish` and sorts them into Apps and Bins.
  *
@@ -72,52 +125,19 @@ export async function inspectSources(inputs: string[]): Promise<Sources> {
   const names = new Set<string>()
 
   for (const input of inputs) {
-    const resolved = await realpath(path.resolve(input)).catch(() => {
-      throw new PandaError('INVALID_INPUT', `${input} does not exist.`)
-    })
-    const name = path.basename(resolved)
-    if (names.has(name)) {
+    const source = await classifySource(input)
+    if (names.has(source.name)) {
       throw new PandaError(
         'INVALID_INPUT',
-        `"${name}" is given twice. Every App and Bin of a Package needs its own name.`,
+        `"${source.name}" is given twice. Every App and Bin of a Package needs its own name.`,
       )
     }
-    names.add(name)
+    names.add(source.name)
 
-    const stats = await stat(resolved)
-    // An App: a folder whose name ends in ".app".
-    if (stats.isDirectory() && name.toLowerCase().endsWith('.app')) {
-      if (name.startsWith('-')) {
-        throw new PandaError(
-          'INVALID_INPUT',
-          `"${name}" starts with a dash; rename the App to publish it.`,
-        )
-      }
-      const info = await readAppInfo(resolved)
-      apps.push({ name, path: resolved, version: info.version })
-      if (info.executable !== undefined) executables.push(info.executable)
-      continue
-    }
-    // A Bin: a regular file that can be executed.
-    if (stats.isFile()) {
-      if ((stats.mode & 0o111) === 0) {
-        throw new PandaError('INVALID_INPUT', `${input} is not executable.`, {
-          hint: `Run \`chmod +x ${input}\` first.`,
-        })
-      }
-      if (!BIN_NAME_PATTERN.test(name)) {
-        throw new PandaError('INVALID_INPUT', `"${name}" cannot be used as a command name.`, {
-          hint: 'Use letters, digits, ".", "_", "+" and "-", starting with a letter or digit.',
-        })
-      }
-      bins.push({ name, path: resolved })
-      executables.push(resolved)
-      continue
-    }
-    throw new PandaError(
-      'INVALID_INPUT',
-      `${input} is neither an App (.app) nor an executable file.`,
-    )
+    if (source.kind === 'app')
+      apps.push({ name: source.name, path: source.path, version: source.version })
+    else bins.push({ name: source.name, path: source.path })
+    if (source.executable !== undefined) executables.push(source.executable)
   }
 
   const machOArchs = await Promise.all(

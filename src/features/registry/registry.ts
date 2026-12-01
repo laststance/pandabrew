@@ -139,7 +139,7 @@ export class Registry {
     input: PublishInput,
     onUpload?: (sentBytes: number) => void,
   ): Promise<{ artifact: Artifact; manifest: Manifest; created: boolean }> {
-    let current = await this.#readManifestFile(input.name)
+    const current = await this.#readManifestFile(input.name)
     const revision = nextRevision(current?.manifest, input.version)
     const tag = releaseTag(input.name, input.version, revision)
     const shown = formatVersion(input.version, revision)
@@ -179,6 +179,28 @@ export class Registry {
       asset: { id: asset.id, name, size: input.archive.size, sha256: input.archive.sha256, tag },
     }
 
+    const manifest = await this.#commitManifest(input, artifact, current, release.id)
+    return { artifact, manifest, created: current === undefined }
+  }
+
+  /**
+   * Writes the Manifest with the new Artifact: the step that makes a Publish visible.
+   *
+   * When the file changed under us, the write is tried again on the fresh Manifest as long as
+   * nobody else took the same Version and Revision. Our Release is unreferenced until the
+   * write succeeds, so giving up only has to delete it.
+   *
+   * @returns The Manifest that was committed.
+   * @throws PandaError `CONFLICT` when another Publish of the same Version finished in between.
+   */
+  async #commitManifest(
+    input: PublishInput,
+    artifact: Artifact,
+    initial: { manifest: Manifest; sha: string } | undefined,
+    releaseId: number,
+  ): Promise<Manifest> {
+    const shown = formatVersion(artifact.version, artifact.revision)
+    let current = initial
     for (let attempt = 1; ; attempt++) {
       const manifest = appendArtifact(current?.manifest, input.name, input.description, artifact)
       try {
@@ -187,28 +209,31 @@ export class Registry {
           message: `Publish ${input.name} ${shown}`,
           sha: current?.sha,
         })
-        return { artifact, manifest, created: current === undefined }
+        return manifest
       } catch (error) {
         if (!(error instanceof PandaError && error.code === 'CONFLICT')) throw error
-        // The Manifest changed under us. Our Release is still unreferenced, so it is safe to decide again.
-        current = await this.#readManifestFile(input.name)
-        const taken = current?.manifest.artifacts.some(
-          (other) => other.version === input.version && other.revision === revision,
-        )
-        if (taken || attempt >= WRITE_ATTEMPTS) {
-          if (!taken) {
-            await this.#github.deleteRelease(this.repo, release.id)
-            await this.#github.deleteTag(this.repo, tag)
-          }
-          throw new PandaError(
-            'CONFLICT',
-            `Another Publish of ${input.name} finished at the same time.`,
-            {
-              hint: 'Run the command again.',
-            },
-          )
-        }
       }
+
+      // The Manifest changed under us: decide again on the fresh one.
+      current = await this.#readManifestFile(input.name)
+      const taken =
+        current?.manifest.artifacts.some(
+          (other) => other.version === artifact.version && other.revision === artifact.revision,
+        ) ?? false
+      if (!taken && attempt < WRITE_ATTEMPTS) continue
+
+      // Someone else owns this Version and Revision now, or the file keeps changing: withdraw our Release.
+      if (!taken) {
+        await this.#github.deleteRelease(this.repo, releaseId)
+        await this.#github.deleteTag(this.repo, artifact.asset.tag)
+      }
+      throw new PandaError(
+        'CONFLICT',
+        `Another Publish of ${input.name} finished at the same time.`,
+        {
+          hint: 'Run the command again.',
+        },
+      )
     }
   }
 

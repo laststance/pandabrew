@@ -1,0 +1,26 @@
+{
+  // This file is JSONC: fallow reads these comments; generic JSON tools may not.
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  // Fumadocs MDX reads the docs pages at build time; nothing imports them.
+  "dynamicallyLoaded": ["website/content/docs/**/*.mdx"],
+  // fallow itself is run from the command line, never imported.
+  "ignoreDependencies": ["fallow"],
+  "ignoreExports": [
+    // Next.js calls this by name.
+    { "file": "website/app/**/route.{ts,tsx}", "exports": ["generateStaticParams"] },
+    // Written by the shadcn/ui generator: kept as generated.
+    { "file": "website/components/ui/*.tsx", "exports": ["*"] }
+  ],
+  "health": {
+    // CRAP needs measured coverage. The end-to-end tests run the CLI as a child process, which
+    // no coverage file sees, so the static guess would flag code that is tested.
+    "maxCrap": 10000,
+    // The fake GitHub server is a router: one branch per route is what it is.
+    "ignore": ["tests/support/fake-github.ts"]
+  },
+  "rules": {
+    // incur, zod and @clack/prompts are bundled into dist/: the published package has no
+    // runtime dependencies on purpose.
+    "dev-dependency-in-production": "off"
+  }
+}

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 
-import { PandaError, errorMessage } from './errors.ts'
+import { errorMessage } from './errors.ts'
 
 /** What a finished system command left behind. */
 export type ExecResult = {
@@ -56,26 +56,4 @@ export function exec(
     child.stdin.on('error', () => {})
     child.stdin.end(options.input)
   })
-}
-
-/**
- * Runs a system tool that has to succeed, and turns a failure into a `PandaError`.
- *
- * @param command - Absolute path or name of the executable.
- * @param args - Arguments, one per element.
- * @param options - Same as {@link exec}.
- * @returns The command's standard output.
- * @throws PandaError `SYSTEM_ERROR` when the exit code is not zero.
- */
-export async function execOrThrow(
-  command: string,
-  args: string[],
-  options: { timeoutMs?: number; input?: string } = {},
-): Promise<string> {
-  const result = await exec(command, args, options)
-  if (result.code !== 0) {
-    const detail = result.stderr.trim() || `exit code ${result.code}`
-    throw new PandaError('SYSTEM_ERROR', `${command} failed: ${detail}`)
-  }
-  return result.stdout
 }

@@ -314,6 +314,14 @@ async function checkForUpdates(
   )
 }
 
+/** Where the Apps and Bins of one Artifact go on this Mac. */
+type Placement = {
+  /** The Artifact's version, written as `1.0.0_2`. */
+  shown: string
+  apps: Receipt['apps']
+  bins: Receipt['bins']
+}
+
 /**
  * Downloads an Artifact and puts its Apps and Bins in place, replacing what the Package had before.
  *
@@ -334,123 +342,42 @@ async function placeArtifact(
   const shown = formatVersion(artifact.version, artifact.revision)
   const previous =
     receipt === undefined ? undefined : formatVersion(receipt.version, receipt.revision)
-  const apps = artifact.apps.map((app) => ({ name: app, path: path.join(paths.appDir, app) }))
-  const bins = artifact.bins.map((bin) => ({
-    name: bin,
-    path: path.join(paths.binDir, bin),
-    target: path.join(paths.packagesDir, name, shown, 'bin', bin),
-  }))
+  const placement: Placement = {
+    shown,
+    apps: artifact.apps.map((app) => ({ name: app, path: path.join(paths.appDir, app) })),
+    bins: artifact.bins.map((bin) => ({
+      name: bin,
+      path: path.join(paths.binDir, bin),
+      target: path.join(paths.packagesDir, name, shown, 'bin', bin),
+    })),
+  }
   reporter.step(
     status === 'upgraded'
       ? `Upgrading ${name} ${previous} → ${shown}`
       : `Installing ${name} ${shown}`,
   )
 
-  // Ask every question before the download starts.
-  const others = (await context.receipts.list()).filter((other) => other.name !== name)
-  const mayQuit = new Set<string>()
-  for (const app of apps) {
-    const owner = others.find((other) =>
-      other.apps.some((installed) => installed.path === app.path),
-    )
-    if (owner !== undefined) throw ownedByOther(app.path, owner.name)
-    if (!(await pathExists(app.path))) continue
-    if (!(receipt?.apps.some((installed) => installed.path === app.path) ?? false)) {
-      await requireConsent(context.prompter, options.force, {
-        question: `${app.path} was not installed by Pandabrew. Replace it? The current one moves to the Trash.`,
-        refusal: `${app.path} already exists and was not installed by Pandabrew.`,
-      })
-    }
-    if ((await system.runningPids(app.path)).length > 0) {
-      await requireConsent(context.prompter, options.force, quitQuestion(app.name))
-      mayQuit.add(app.path)
-    }
-  }
-  for (const bin of bins) {
-    const owner = others.find((other) =>
-      other.bins.some((installed) => installed.path === bin.path),
-    )
-    if (owner !== undefined) throw ownedByOther(bin.path, owner.name)
-    if (!(await pathExists(bin.path))) continue
-    if (!(receipt?.bins.some((installed) => installed.path === bin.path) ?? false)) {
-      await requireConsent(context.prompter, options.force, {
-        question: `${bin.path} was not installed by Pandabrew. Replace it? The current one moves to the Trash.`,
-        refusal: `${bin.path} already exists and was not installed by Pandabrew.`,
-      })
-    }
-  }
+  const mayQuit = await askBeforePlacing(context, name, placement, receipt, options)
 
   await mkdir(paths.tmpDir, { recursive: true })
   const work = await mkdtemp(path.join(paths.tmpDir, 'install-'))
   const relaunch: string[] = []
   try {
-    const archive = path.join(work, artifact.asset.name)
-    const download = reporter.progress(`Downloaded ${artifact.asset.name}`, artifact.asset.size)
-    await context.registry.downloadArtifact(artifact, archive, (received) =>
-      download.update(received),
-    )
-    download.finish()
-
-    const staged = path.join(work, 'staged')
-    const unpacked = await extractArchive(archive, staged)
-    await rm(archive, { force: true })
-    const missing = [...artifact.apps, ...artifact.bins].filter(
-      (entry) => !unpacked.includes(entry),
-    )
-    if (missing.length > 0) {
-      throw new PandaError(
-        'SYSTEM_ERROR',
-        `The archive of ${name} ${shown} does not hold ${missing.join(', ')}.`,
-        {
-          hint: 'Publish the Package again.',
-        },
+    const staged = await fetchArtifact(context, name, artifact, work)
+    for (const app of placement.apps) {
+      const wasRunning = await placeApp(
+        context,
+        app,
+        path.join(staged, app.name),
+        work,
+        mayQuit,
+        options,
       )
-    }
-    await system.stripQuarantine(staged)
-
-    for (const app of apps) {
-      const stagedApp = path.join(staged, app.name)
-      if (await pathExists(app.path)) {
-        const pids = await system.runningPids(app.path)
-        if (pids.length > 0) {
-          // It was started while the download ran: ask now.
-          if (!mayQuit.has(app.path))
-            await requireConsent(context.prompter, options.force, quitQuestion(app.name))
-          await system.quitApp(app.path, pids)
-          relaunch.push(app.path)
-        }
-        // Keep the current App within reach until the new one is in place.
-        const aside = path.join(work, 'replaced', app.name)
-        await mkdir(path.dirname(aside), { recursive: true })
-        await movePath(app.path, aside)
-        try {
-          await movePath(stagedApp, app.path)
-        } catch (error) {
-          // Put the old App back; if even that fails, at least leave it in the Trash.
-          await movePath(aside, app.path).catch(() => system.trash(aside).catch(() => {}))
-          throw error
-        }
-        await system.trash(aside)
-      } else {
-        await mkdir(paths.appDir, { recursive: true })
-        await movePath(stagedApp, app.path)
-      }
+      if (wasRunning) relaunch.push(app.path)
       reporter.done(app.path)
     }
-
-    for (const bin of bins) {
-      await mkdir(path.dirname(bin.target), { recursive: true })
-      await rm(bin.target, { force: true })
-      await movePath(path.join(staged, bin.name), bin.target)
-      await mkdir(paths.binDir, { recursive: true })
-      // A file that is not our link was agreed to be replaced: keep it recoverable.
-      const ours = receipt?.bins.some((installed) => installed.path === bin.path) ?? false
-      if (!ours && (await pathExists(bin.path))) await system.trash(bin.path)
-      // Create the link beside its final place and rename it: the command never disappears.
-      const temporary = `${bin.path}.pandabrew-${process.pid}`
-      await rm(temporary, { force: true })
-      await symlink(bin.target, temporary)
-      await rename(temporary, bin.path)
+    for (const bin of placement.bins) {
+      await placeBin(context, bin, path.join(staged, bin.name), receipt)
       reporter.done(bin.path)
     }
   } finally {
@@ -466,33 +393,14 @@ async function placeArtifact(
     digest: artifact.digest,
     registry: context.registry.repo,
     installedAt: context.now().toISOString(),
-    apps,
-    bins,
+    apps: placement.apps,
+    bins: placement.bins,
   })
-
-  // What the previous Artifact had and this one does not.
-  if (receipt !== undefined) {
-    for (const old of receipt.apps) {
-      const kept = apps.some((app) => app.path === old.path)
-      if (!kept && (await pathExists(old.path))) await system.trash(old.path)
-    }
-    for (const old of receipt.bins) {
-      const kept = bins.some((bin) => bin.path === old.path)
-      if (!kept && (await isLinkTo(old.path, old.target))) await rm(old.path, { force: true })
-    }
-    if (previous !== shown)
-      await rm(path.join(paths.packagesDir, name, previous ?? ''), { recursive: true, force: true })
-  }
-
+  if (receipt !== undefined) await removeLeftovers(context, name, receipt, placement)
   for (const appPath of relaunch) await system.launchApp(appPath)
 
-  const warnings: string[] = []
-  const onPath = (context.env.PATH ?? '').split(':').includes(paths.binDir)
-  if (bins.length > 0 && !onPath) {
-    const warning = `${paths.binDir} is not on your PATH; add it to run ${bins.map((bin) => bin.name).join(', ')}`
-    warnings.push(warning)
-    reporter.warn(warning)
-  }
+  const warnings = pathWarnings(context, placement)
+  for (const warning of warnings) reporter.warn(warning)
   reporter.success(
     status === 'upgraded' ? `${name} upgraded to ${shown}` : `${name} ${shown} installed`,
   )
@@ -503,9 +411,196 @@ async function placeArtifact(
     revision: artifact.revision,
     status,
     previous,
-    apps: apps.map((app) => app.path),
-    bins: bins.map((bin) => bin.path),
+    apps: placement.apps.map((app) => app.path),
+    bins: placement.bins.map((bin) => bin.path),
     warnings,
+  }
+}
+
+/**
+ * Asks every question an Install can raise, before the download starts.
+ *
+ * A file that belongs to another Package stops the Install. A file without a Receipt, or
+ * a running App, needs the user's yes (or `--force`).
+ *
+ * @returns The paths of the running Apps the user agreed to quit.
+ * @throws PandaError `CONFLICT`, `NEEDS_FORCE` or `CANCELLED`.
+ */
+async function askBeforePlacing(
+  context: InstallContext,
+  name: string,
+  placement: Placement,
+  receipt: Receipt | undefined,
+  options: ForceOption,
+): Promise<Set<string>> {
+  const others = (await context.receipts.list()).filter((other) => other.name !== name)
+  const mayQuit = new Set<string>()
+
+  /** Settles who owns one target; tells whether something is there to replace. */
+  const claim = async (target: string, owns: (candidate: Receipt) => boolean): Promise<boolean> => {
+    const owner = others.find(owns)
+    if (owner !== undefined) throw ownedByOther(target, owner.name)
+    if (!(await pathExists(target))) return false
+    // No Receipt of this Package names it: it is the user's, so ask.
+    const ours = receipt !== undefined && owns(receipt)
+    if (!ours) await requireConsent(context.prompter, options.force, replaceQuestion(target))
+    return true
+  }
+
+  for (const app of placement.apps) {
+    const exists = await claim(app.path, (candidate) =>
+      candidate.apps.some((owned) => owned.path === app.path),
+    )
+    if (exists && (await context.system.runningPids(app.path)).length > 0) {
+      await requireConsent(context.prompter, options.force, quitQuestion(app.name))
+      mayQuit.add(app.path)
+    }
+  }
+  for (const bin of placement.bins) {
+    await claim(bin.path, (candidate) => candidate.bins.some((owned) => owned.path === bin.path))
+  }
+  return mayQuit
+}
+
+/**
+ * Downloads an Artifact, verifies it and unpacks it into the work folder.
+ *
+ * @returns The folder that holds the unpacked Apps and Bins.
+ * @throws PandaError `CHECKSUM_MISMATCH`, `GITHUB_ERROR`, or `SYSTEM_ERROR` when the archive lacks what the Manifest lists.
+ */
+async function fetchArtifact(
+  context: InstallContext,
+  name: string,
+  artifact: Artifact,
+  work: string,
+): Promise<string> {
+  const archive = path.join(work, artifact.asset.name)
+  const download = context.reporter.progress(
+    `Downloaded ${artifact.asset.name}`,
+    artifact.asset.size,
+  )
+  await context.registry.downloadArtifact(artifact, archive, (received) =>
+    download.update(received),
+  )
+  download.finish()
+
+  const staged = path.join(work, 'staged')
+  const unpacked = await extractArchive(archive, staged)
+  await rm(archive, { force: true })
+  const missing = [...artifact.apps, ...artifact.bins].filter((entry) => !unpacked.includes(entry))
+  if (missing.length > 0) {
+    const shown = formatVersion(artifact.version, artifact.revision)
+    throw new PandaError(
+      'SYSTEM_ERROR',
+      `The archive of ${name} ${shown} does not hold ${missing.join(', ')}.`,
+      {
+        hint: 'Publish the Package again.',
+      },
+    )
+  }
+  await context.system.stripQuarantine(staged)
+  return staged
+}
+
+/**
+ * Moves one unpacked App to its place, quitting and replacing the App that is there.
+ *
+ * @returns Whether the replaced App was running, so the caller can open the new one.
+ */
+async function placeApp(
+  context: InstallContext,
+  app: Placement['apps'][number],
+  stagedApp: string,
+  work: string,
+  mayQuit: Set<string>,
+  options: ForceOption,
+): Promise<boolean> {
+  const { system, paths } = context
+  if (!(await pathExists(app.path))) {
+    await mkdir(paths.appDir, { recursive: true })
+    await movePath(stagedApp, app.path)
+    return false
+  }
+
+  const pids = await system.runningPids(app.path)
+  if (pids.length > 0) {
+    // It was started while the download ran: ask now.
+    if (!mayQuit.has(app.path))
+      await requireConsent(context.prompter, options.force, quitQuestion(app.name))
+    await system.quitApp(app.path, pids)
+  }
+  // Keep the current App within reach until the new one is in place.
+  const aside = path.join(work, 'replaced', app.name)
+  await mkdir(path.dirname(aside), { recursive: true })
+  await movePath(app.path, aside)
+  try {
+    await movePath(stagedApp, app.path)
+  } catch (error) {
+    // Put the old App back; if even that fails, at least leave it in the Trash.
+    await movePath(aside, app.path).catch(() => system.trash(aside).catch(() => {}))
+    throw error
+  }
+  await system.trash(aside)
+  return pids.length > 0
+}
+
+/** Moves one unpacked Bin into Pandabrew's folder and links it onto `PATH`. */
+async function placeBin(
+  context: InstallContext,
+  bin: Placement['bins'][number],
+  stagedBin: string,
+  receipt: Receipt | undefined,
+): Promise<void> {
+  await mkdir(path.dirname(bin.target), { recursive: true })
+  await rm(bin.target, { force: true })
+  await movePath(stagedBin, bin.target)
+  await mkdir(context.paths.binDir, { recursive: true })
+  // A file that is not our link was agreed to be replaced: keep it recoverable.
+  const ours = receipt?.bins.some((installed) => installed.path === bin.path) ?? false
+  if (!ours && (await pathExists(bin.path))) await context.system.trash(bin.path)
+  // Create the link beside its final place and rename it: the command never disappears.
+  const temporary = `${bin.path}.pandabrew-${process.pid}`
+  await rm(temporary, { force: true })
+  await symlink(bin.target, temporary)
+  await rename(temporary, bin.path)
+}
+
+/** Removes what the previous Artifact of a Package had and the new one does not. */
+async function removeLeftovers(
+  context: InstallContext,
+  name: string,
+  previous: Receipt,
+  placement: Placement,
+): Promise<void> {
+  for (const old of previous.apps) {
+    const kept = placement.apps.some((app) => app.path === old.path)
+    if (!kept && (await pathExists(old.path))) await context.system.trash(old.path)
+  }
+  for (const old of previous.bins) {
+    const kept = placement.bins.some((bin) => bin.path === old.path)
+    if (!kept && (await isLinkTo(old.path, old.target))) await rm(old.path, { force: true })
+  }
+  const previousShown = formatVersion(previous.version, previous.revision)
+  if (previousShown !== placement.shown) {
+    await rm(path.join(context.paths.packagesDir, name, previousShown), {
+      recursive: true,
+      force: true,
+    })
+  }
+}
+
+/** Warns when installed Bins would not be found because their folder is not on `PATH`. */
+function pathWarnings(context: InstallContext, placement: Placement): string[] {
+  const onPath = (context.env.PATH ?? '').split(':').includes(context.paths.binDir)
+  if (placement.bins.length === 0 || onPath) return []
+  const names = placement.bins.map((bin) => bin.name).join(', ')
+  return [`${context.paths.binDir} is not on your PATH; add it to run ${names}`]
+}
+
+function replaceQuestion(target: string): { question: string; refusal: string } {
+  return {
+    question: `${target} was not installed by Pandabrew. Replace it? The current one moves to the Trash.`,
+    refusal: `${target} already exists and was not installed by Pandabrew.`,
   }
 }
 

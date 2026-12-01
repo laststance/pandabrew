@@ -20,6 +20,10 @@ export default defineConfig({
     // The published package has no runtime dependencies: everything is bundled into dist/.
     deps: { alwaysBundle: [/.*/] },
   },
+  // What `vp staged` runs; `vp hooks enable` makes it the pre-commit hook of your clone.
+  staged: {
+    '*': 'vp check --fix',
+  },
   test: {
     include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
     testTimeout: 30_000,

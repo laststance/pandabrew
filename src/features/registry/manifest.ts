@@ -208,7 +208,7 @@ export function parsePackageSpec(spec: string): PackageSpec {
  * @param arch - The Artifact's architecture.
  * @param host - This Mac's architecture.
  */
-export function isCompatible(arch: Arch, host: HostArch): boolean {
+function isCompatible(arch: Arch, host: HostArch): boolean {
   return arch === 'universal' || arch === host
 }
 

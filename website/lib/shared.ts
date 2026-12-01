@@ -8,7 +8,7 @@ export const appDescription =
 /** The address the site is served from; used for absolute links in metadata and the install command. */
 export const siteUrl = 'https://pandabrew.laststance.io'
 export const docsRoute = '/docs'
-export const docsImageRoute = '/og/docs'
+const docsImageRoute = '/og/docs'
 
 /** Where the source lives; "Edit on GitHub" links and the masthead point here. */
 export const gitConfig = {
