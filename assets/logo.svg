@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Pandabrew: a mug with the face of a panda and bamboo leaves for steam</title>
+  <g transform="translate(-20 4)">
+    <!-- a white edge under the dark shapes, so the logo also reads on a dark background -->
+    <g fill="#FFFFFF" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="128" cy="188" r="52" stroke-width="16"/>
+      <circle cx="336" cy="188" r="52" stroke-width="16"/>
+      <path d="M370 250h30a56 56 0 0 1 56 56v24a56 56 0 0 1-56 56h-30" fill="none" stroke-width="62"/>
+      <rect x="88" y="172" width="288" height="284" rx="64" stroke-width="32"/>
+    </g>
+    <!-- bamboo leaves rising from the mug like steam -->
+    <g fill="#6DBE5A">
+      <path d="M214 148c-34-34-34-78-4-112 26 34 30 76 4 112z"/>
+      <path d="M250 150c-2-44 22-76 62-88 0 40-20 74-62 88z"/>
+    </g>
+    <g stroke="#3E8E41" stroke-width="5" stroke-linecap="round" fill="none">
+      <path d="M214 140c-6-30-6-56-2-84"/>
+      <path d="M256 142c12-28 28-48 48-66"/>
+    </g>
+    <!-- ears peek out behind the rim -->
+    <circle cx="128" cy="188" r="52" fill="#1F2421"/>
+    <circle cx="336" cy="188" r="52" fill="#1F2421"/>
+    <!-- handle -->
+    <path d="M370 250h30a56 56 0 0 1 56 56v24a56 56 0 0 1-56 56h-30" fill="none" stroke="#1F2421" stroke-width="46" stroke-linecap="round"/>
+    <path d="M370 250h30a56 56 0 0 1 56 56v24a56 56 0 0 1-56 56h-30" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round"/>
+    <!-- mug body -->
+    <rect x="88" y="172" width="288" height="284" rx="64" fill="#FFFFFF" stroke="#1F2421" stroke-width="16"/>
+    <!-- eye patches -->
+    <ellipse cx="170" cy="296" rx="38" ry="47" transform="rotate(-18 170 296)" fill="#1F2421"/>
+    <ellipse cx="294" cy="296" rx="38" ry="47" transform="rotate(18 294 296)" fill="#1F2421"/>
+    <!-- eyes -->
+    <circle cx="176" cy="292" r="14" fill="#FFFFFF"/>
+    <circle cx="288" cy="292" r="14" fill="#FFFFFF"/>
+    <circle cx="178" cy="294" r="7" fill="#1F2421"/>
+    <circle cx="286" cy="294" r="7" fill="#1F2421"/>
+    <!-- nose and mouth -->
+    <ellipse cx="232" cy="346" rx="17" ry="12" fill="#1F2421"/>
+    <path d="M208 368q12 16 24 0q12 16 24 0" fill="none" stroke="#1F2421" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- blush -->
+    <ellipse cx="132" cy="366" rx="22" ry="13" fill="#FFB3C1"/>
+    <ellipse cx="332" cy="366" rx="22" ry="13" fill="#FFB3C1"/>
+  </g>
+</svg>

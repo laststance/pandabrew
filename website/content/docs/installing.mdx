@@ -1,0 +1,63 @@
+---
+title: Installing
+description: Install, upgrade and uninstall Packages, and what Pandabrew does before it touches a file.
+---
+
+## Install
+
+```sh
+panda install rnote            # the Artifact published last
+panda install rnote@1.0.0      # the latest Revision of a Version
+panda install rnote@1.0.0_1    # one exact Artifact
+```
+
+Pandabrew downloads the Artifact, compares it with the checksum in the Manifest, and then:
+
+- puts each **App** into `/Applications`;
+- puts each **Bin** into `~/.pandabrew/packages` and links it into `~/.local/bin`, which has to be on your `PATH`.
+
+It then writes a **Receipt**: the record that this Mac has that Artifact.
+
+## Upgrade
+
+```sh
+panda outdated     # which installed Packages have a newer Artifact
+panda upgrade      # move all of them to it
+panda upgrade rnote
+```
+
+Upgrading follows whatever was published last, also back to an older Version.
+
+## Uninstall
+
+```sh
+panda uninstall rnote     # also: panda rm rnote
+```
+
+Apps move to the Trash, the links and files of Bins are removed, and the Receipt is deleted. Your data in `~/Library` is never touched.
+
+## What Pandabrew asks before it acts
+
+Pandabrew replaces only what it installed itself without asking. For everything else it asks first:
+
+| Situation                                                    | In a terminal              | In a script or for an agent |
+| ------------------------------------------------------------ | -------------------------- | --------------------------- |
+| An App or command of the same name exists and has no Receipt | asks whether to replace it | stops; needs `--force`      |
+| The App to replace or remove is running                      | asks whether to quit it    | stops; needs `--force`      |
+
+Whatever is replaced goes to the Trash, not away. A running App is asked to quit the way Cmd-Q does, and is opened again after an upgrade.
+
+`--force` (`-f`) answers yes to these questions and also reinstalls a Package that is already installed.
+
+## Where things go
+
+| What                              | Where           | Change it with        |
+| --------------------------------- | --------------- | --------------------- |
+| Apps                              | `/Applications` | `PANDABREW_APP_DIR`   |
+| Links to Bins                     | `~/.local/bin`  | `PANDABREW_BIN_DIR`   |
+| Settings, Receipts, files of Bins | `~/.pandabrew`  | `PANDABREW_HOME`      |
+| Replaced files                    | the Trash       | `PANDABREW_TRASH_DIR` |
+
+## Gatekeeper
+
+An Artifact is your own build, usually signed ad hoc. Pandabrew does not put the quarantine mark on what it installs and removes one that the build carried, so macOS opens the app without the "unidentified developer" dialog.

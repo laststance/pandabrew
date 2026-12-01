@@ -1,0 +1,13 @@
+{
+  "title": "Pandabrew",
+  "pages": [
+    "index",
+    "registry",
+    "publishing",
+    "installing",
+    "commands",
+    "manifest",
+    "agents",
+    "troubleshooting"
+  ]
+}

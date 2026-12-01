@@ -1,5 +1,6 @@
 packages:
   - .
+  - website
 
 # Refuse releases younger than 7 days: most malicious releases are found and removed within their first days.
 minimumReleaseAge: 10080
