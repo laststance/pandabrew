@@ -1,0 +1,616 @@
+import { readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+import { expect, test } from 'vite-plus/test'
+
+import { exec } from '../src/core/exec.ts'
+import { pathExists } from '../src/core/fs.ts'
+import { digestTree } from '../src/features/artifact/digest.ts'
+import {
+  findOutdated,
+  installPackage,
+  uninstallPackage,
+  upgradePackages,
+} from '../src/features/install/install.ts'
+import { pandaErrorOf } from './support/errors.ts'
+import { machOHeader, makeApp, makeBin } from './support/fixtures.ts'
+import { REGISTRY, createWorld, fakePrompter } from './support/world.ts'
+import type { World } from './support/world.ts'
+
+/** Publishes `Hello.app` as the Package `hello` from a build folder of its own, with a note that tells builds apart. */
+async function publishHello(world: World, version: string, note = 'bamboo\n'): Promise<string> {
+  const app = await makeApp(path.join(world.buildDir, `${version}-${note.trim()}`), 'Hello.app', {
+    version,
+  })
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), note)
+  await world.publish([app])
+  return app
+}
+
+/** Reads the note of the installed `Hello.app`, which says which build is in place. */
+function installedNote(world: World): Promise<string> {
+  return readFile(
+    path.join(world.paths.appDir, 'Hello.app', 'Contents', 'Resources', 'note.txt'),
+    'utf8',
+  )
+}
+
+test('installs the App of a Package into the application folder and writes a Receipt', async () => {
+  // Arrange
+  const world = await createWorld()
+  const built = await publishHello(world, '1.0.0')
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  expect(outcome).toMatchObject({
+    name: 'hello',
+    version: '1.0.0',
+    revision: 0,
+    status: 'installed',
+    apps: [installed],
+  })
+  expect((await digestTree([installed])).digest).toBe((await digestTree([built])).digest)
+  expect(await world.receipts.read('hello')).toMatchObject({
+    name: 'hello',
+    version: '1.0.0',
+    revision: 0,
+    registry: REGISTRY,
+    installedAt: '2026-12-02T03:00:00.000Z',
+    apps: [{ name: 'Hello.app', path: installed }],
+  })
+})
+
+test('installs a Bin as a command on the bin folder that runs the published file', async () => {
+  // Arrange
+  const world = await createWorld()
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho "hello from the bin"\n')
+  await world.publish([bin], { version: '0.1.0' })
+
+  // Act
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  const link = path.join(world.paths.binDir, 'hello')
+  expect(await readlink(link)).toBe(
+    path.join(world.paths.packagesDir, 'hello', '0.1.0', 'bin', 'hello'),
+  )
+  expect((await exec(link, [])).stdout).toBe('hello from the bin\n')
+})
+
+test('never sends the GitHub token to the storage host an Artifact is downloaded from', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+
+  // Act
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  const download = world.github.requests.find((request) => request.path.startsWith('/_storage/'))
+  expect(download?.method).toBe('GET')
+  expect(download?.authorization).toBe(undefined)
+})
+
+test('says where to look when the Registry has no such Package', async () => {
+  // Arrange
+  const world = await createWorld()
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext(), { name: 'nope' }, { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('PACKAGE_NOT_FOUND')
+  expect(error.message).toBe('panda-tester/registry has no Package "nope".')
+  expect(error.hint).toBe('See what it has with `panda search`.')
+})
+
+test('asks before replacing an App that Pandabrew did not install, and moves the old one to the Trash on yes', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'from the registry\n')
+  const existing = await makeApp(world.paths.appDir, 'Hello.app')
+  await writeFile(path.join(existing, 'Contents', 'Resources', 'note.txt'), 'copied by hand\n')
+  const prompter = fakePrompter(true)
+
+  // Act
+  await installPackage(world.installContext({ prompter }), { name: 'hello' }, { force: false })
+
+  // Assert
+  expect(prompter.asked).toEqual([
+    `${existing} was not installed by Pandabrew. Replace it? The current one moves to the Trash.`,
+  ])
+  expect(await installedNote(world)).toBe('from the registry\n')
+  const trashed = path.join(
+    world.paths.trashDir ?? '',
+    'Hello.app',
+    'Contents',
+    'Resources',
+    'note.txt',
+  )
+  expect(await readFile(trashed, 'utf8')).toBe('copied by hand\n')
+})
+
+test('leaves an App that Pandabrew did not install untouched when the user says no', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'from the registry\n')
+  const existing = await makeApp(world.paths.appDir, 'Hello.app')
+  await writeFile(path.join(existing, 'Contents', 'Resources', 'note.txt'), 'copied by hand\n')
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(
+      world.installContext({ prompter: fakePrompter(false) }),
+      { name: 'hello' },
+      { force: false },
+    ),
+  )
+
+  // Assert
+  expect(error.code).toBe('CANCELLED')
+  expect(await installedNote(world)).toBe('copied by hand\n')
+  expect(await world.receipts.read('hello')).toBe(undefined)
+})
+
+test('refuses to replace an App it did not install when nobody can be asked, and names --force', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  const existing = await makeApp(world.paths.appDir, 'Hello.app')
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext(), { name: 'hello' }, { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('NEEDS_FORCE')
+  expect(error.message).toBe(`${existing} already exists and was not installed by Pandabrew.`)
+  expect(error.hint).toBe('Run the command again with --force to go ahead.')
+})
+
+test('replaces an App it did not install without asking when --force is given', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'from the registry\n')
+  await makeApp(world.paths.appDir, 'Hello.app')
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: true })
+
+  // Assert
+  expect(outcome.status).toBe('installed')
+  expect(await installedNote(world)).toBe('from the registry\n')
+  expect(await readdir(world.paths.trashDir ?? '')).toEqual(['Hello.app'])
+})
+
+test('downloads nothing when the same Artifact is installed a second time', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const downloadsBefore = world.github.requests.filter((request) =>
+    request.path.startsWith('/_storage/'),
+  ).length
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  const downloadsAfter = world.github.requests.filter((request) =>
+    request.path.startsWith('/_storage/'),
+  ).length
+  expect(outcome.status).toBe('already-installed')
+  expect(downloadsBefore).toBe(1)
+  expect(downloadsAfter).toBe(1)
+})
+
+test('installs again when the App of an installed Package was deleted by hand', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await rm(path.join(world.paths.appDir, 'Hello.app'), { recursive: true })
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  expect(outcome.status).toBe('reinstalled')
+  expect(await pathExists(path.join(world.paths.appDir, 'Hello.app'))).toBe(true)
+})
+
+test('installs an older Artifact when its Version is named', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await publishHello(world, '1.1.0', 'second\n')
+
+  // Act
+  const outcome = await installPackage(
+    world.installContext(),
+    { name: 'hello', version: '1.0.0' },
+    { force: false },
+  )
+
+  // Assert
+  expect(outcome.version).toBe('1.0.0')
+  expect(await installedNote(world)).toBe('first\n')
+})
+
+test('installs one exact Revision when it is named', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await publishHello(world, '1.0.0', 'second\n')
+  await publishHello(world, '1.0.0', 'third\n')
+
+  // Act
+  const outcome = await installPackage(
+    world.installContext(),
+    { name: 'hello', version: '1.0.0', revision: 1 },
+    { force: false },
+  )
+
+  // Assert
+  expect(outcome.revision).toBe(1)
+  expect(await installedNote(world)).toBe('second\n')
+})
+
+test('rejects a download that does not match the checksum in the Manifest and installs nothing', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  const asset = world.repo.releases[0]?.assets[0]
+  if (asset) asset.content = Buffer.from('tampered')
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext(), { name: 'hello' }, { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('CHECKSUM_MISMATCH')
+  expect(await pathExists(path.join(world.paths.appDir, 'Hello.app'))).toBe(false)
+  expect(await world.receipts.read('hello')).toBe(undefined)
+})
+
+test('refuses an Artifact built for the other architecture', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { content: machOHeader(['arm64']) })
+  await world.publish([app])
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext({ host: 'x64' }), { name: 'hello' }, { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('ARCH_MISMATCH')
+  expect(error.message).toBe('hello is published for arm64 only; this Mac is x64.')
+})
+
+test('refuses to install an App that an installed Package of another name owns', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app')
+  await world.publish([app], { name: 'hello' })
+  await world.publish([app], { name: 'greeter' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext(), { name: 'greeter' }, { force: true }),
+  )
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(error.message).toBe(
+    `${path.join(world.paths.appDir, 'Hello.app')} belongs to the Package "hello".`,
+  )
+  expect(error.hint).toBe('Uninstall it first with `panda uninstall hello`.')
+})
+
+test('removes the quarantine mark an App carried from the Mac it was built on', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app')
+  await exec('/usr/bin/xattr', ['-w', 'com.apple.quarantine', '0081;00000000;Safari;', app])
+  await world.publish([app])
+
+  // Act
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  const attributes = await exec('/usr/bin/xattr', [path.join(world.paths.appDir, 'Hello.app')])
+  expect(attributes.stdout).not.toContain('com.apple.quarantine')
+})
+
+test('warns when the folder of an installed Bin is not on PATH', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+
+  // Act
+  const outcome = await installPackage(
+    world.installContext({ env: { PATH: '/usr/bin:/bin' } }),
+    { name: 'hello' },
+    { force: false },
+  )
+
+  // Assert
+  expect(outcome.warnings).toEqual([
+    `${world.paths.binDir} is not on your PATH; add it to run hello`,
+  ])
+})
+
+test('asks before replacing a command of the same name that Pandabrew did not install', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho new\n')], {
+    version: '0.1.0',
+  })
+  const existing = await makeBin(world.paths.binDir, 'hello', '#!/bin/sh\necho old\n')
+  const prompter = fakePrompter(true)
+
+  // Act
+  await installPackage(world.installContext({ prompter }), { name: 'hello' }, { force: false })
+
+  // Assert
+  expect(prompter.asked).toEqual([
+    `${existing} was not installed by Pandabrew. Replace it? The current one moves to the Trash.`,
+  ])
+  expect((await exec(existing, [])).stdout).toBe('new\n')
+  expect(await readFile(path.join(world.paths.trashDir ?? '', 'hello'), 'utf8')).toBe(
+    '#!/bin/sh\necho old\n',
+  )
+})
+
+test('upgrades to the Artifact published last and moves the previous App to the Trash', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.0.0', 'second\n')
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome.upgraded).toMatchObject([
+    { name: 'hello', version: '1.0.0', revision: 1, status: 'upgraded', previous: '1.0.0' },
+  ])
+  expect(await installedNote(world)).toBe('second\n')
+  const trashed = path.join(
+    world.paths.trashDir ?? '',
+    'Hello.app',
+    'Contents',
+    'Resources',
+    'note.txt',
+  )
+  expect(await readFile(trashed, 'utf8')).toBe('first\n')
+  expect(await world.receipts.read('hello')).toMatchObject({ version: '1.0.0', revision: 1 })
+})
+
+test('quits a running App before replacing it and opens it again afterwards', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  world.system.running.add(installed)
+  const prompter = fakePrompter(true)
+
+  // Act
+  await upgradePackages(world.installContext({ prompter }), [], { force: false })
+
+  // Assert
+  expect(prompter.asked).toEqual([
+    'Hello.app is running. Quit it to continue? It is opened again afterwards.',
+  ])
+  expect(world.system.quit).toEqual([installed])
+  expect(world.system.launched).toEqual([installed])
+  expect(await installedNote(world)).toBe('second\n')
+})
+
+test('refuses to quit a running App when nobody can be asked, and leaves it as it is', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  world.system.running.add(path.join(world.paths.appDir, 'Hello.app'))
+
+  // Act
+  const error = await pandaErrorOf(upgradePackages(world.installContext(), [], { force: false }))
+
+  // Assert
+  expect(error.code).toBe('NEEDS_FORCE')
+  expect(error.message).toBe('Hello.app is running.')
+  expect(world.system.quit).toEqual([])
+  expect(await installedNote(world)).toBe('first\n')
+})
+
+test('reports a Package that already has the latest Artifact as current', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome).toEqual({ upgraded: [], current: ['hello'], skipped: [] })
+})
+
+test('skips a Package that is no longer in the Registry instead of failing the upgrade', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  world.repo.files.delete('packages/hello.json')
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome.skipped).toEqual([{ name: 'hello', reason: 'no longer in panda-tester/registry' }])
+})
+
+test('follows a Package back to an older Version when that was published last', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '2.0.0', 'two\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.9.0', 'rollback\n')
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), ['hello'], { force: false })
+
+  // Assert
+  expect(outcome.upgraded.map((entry) => entry.version)).toEqual(['1.9.0'])
+  expect(await installedNote(world)).toBe('rollback\n')
+})
+
+test('removes the command of a Bin that the new Artifact no longer has', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  const bin = await makeBin(path.join(world.buildDir, 'bin'), 'hello-cli')
+  await world.publish([app, bin])
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'app only now\n')
+  await world.publish([app])
+
+  // Act
+  await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(await pathExists(path.join(world.paths.binDir, 'hello-cli'))).toBe(false)
+  expect(await pathExists(path.join(world.paths.packagesDir, 'hello', '1.0.0'))).toBe(false)
+  expect((await world.receipts.read('hello'))?.bins).toEqual([])
+})
+
+test('says a named Package is not installed instead of upgrading nothing', async () => {
+  // Arrange
+  const world = await createWorld()
+
+  // Act
+  const error = await pandaErrorOf(
+    upgradePackages(world.installContext(), ['hello'], { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('NOT_INSTALLED')
+  expect(error.message).toBe('hello is not installed.')
+})
+
+test('lists an installed Package as outdated once a newer Artifact is published', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.0.0', 'second\n')
+
+  // Act
+  const report = await findOutdated(world.installContext())
+
+  // Assert
+  expect(report).toEqual({
+    outdated: [{ name: 'hello', installed: '1.0.0', latest: '1.0.0_1' }],
+    skipped: [],
+  })
+})
+
+test('uninstalls an App by moving it to the Trash and forgetting the Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'keep me recoverable\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Act
+  const outcome = await uninstallPackage(world.installContext(), 'hello', { force: false })
+
+  // Assert
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  expect(outcome.removed).toEqual([installed])
+  expect(await pathExists(installed)).toBe(false)
+  const trashed = path.join(
+    world.paths.trashDir ?? '',
+    'Hello.app',
+    'Contents',
+    'Resources',
+    'note.txt',
+  )
+  expect(await readFile(trashed, 'utf8')).toBe('keep me recoverable\n')
+  expect(await world.receipts.read('hello')).toBe(undefined)
+})
+
+test('uninstalls a Bin by removing its command and its file', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Act
+  await uninstallPackage(world.installContext(), 'hello', { force: false })
+
+  // Assert
+  expect(await pathExists(path.join(world.paths.binDir, 'hello'))).toBe(false)
+  expect(await pathExists(path.join(world.paths.packagesDir, 'hello'))).toBe(false)
+})
+
+test('leaves a command alone that someone replaced after the Install', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const link = path.join(world.paths.binDir, 'hello')
+  await rm(link)
+  await writeFile(link, '#!/bin/sh\necho mine\n')
+
+  // Act
+  const outcome = await uninstallPackage(world.installContext(), 'hello', { force: false })
+
+  // Assert
+  expect(outcome.removed).toEqual([])
+  expect(await readFile(link, 'utf8')).toBe('#!/bin/sh\necho mine\n')
+})
+
+test('quits a running App before uninstalling it when --force is given', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  world.system.running.add(installed)
+
+  // Act
+  await uninstallPackage(world.installContext(), 'hello', { force: true })
+
+  // Assert
+  expect(world.system.quit).toEqual([installed])
+  expect(await pathExists(installed)).toBe(false)
+})
+
+test('says a Package is not installed instead of uninstalling nothing', async () => {
+  // Arrange
+  const world = await createWorld()
+
+  // Act
+  const error = await pandaErrorOf(
+    uninstallPackage(world.installContext(), 'hello', { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('NOT_INSTALLED')
+  expect(error.hint).toBe('See what is installed with `panda list`.')
+})

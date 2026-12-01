@@ -1,0 +1,61 @@
+{
+  "name": "pandabrew",
+  "version": "0.1.0",
+  "description": "Homebrew-style installs for the apps and tools you build yourself, served from your own private GitHub repository.",
+  "keywords": [
+    "cli",
+    "github-releases",
+    "homebrew",
+    "installer",
+    "macos",
+    "package-manager",
+    "private-registry"
+  ],
+  "homepage": "https://pandabrew.laststance.io",
+  "bugs": {
+    "url": "https://github.com/laststance/pandabrew/issues"
+  },
+  "license": "MIT",
+  "author": "Laststance.io (https://github.com/laststance)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/laststance/pandabrew.git"
+  },
+  "bin": {
+    "panda": "dist/bin.mjs",
+    "pandabrew": "dist/bin.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "dev": "node src/bin.ts",
+    "build": "vp pack",
+    "build:binary": "incur build ./src/bin.ts --name panda --output dist-bin --target darwin-arm64 --target darwin-x64",
+    "check": "vp check",
+    "fix": "vp check --fix",
+    "test": "vp test run",
+    "test:watch": "vp test",
+    "prepack": "pnpm build"
+  },
+  "devDependencies": {
+    "@clack/prompts": "1.9.0",
+    "@types/node": "24.19.2",
+    "fallow": "3.48.0",
+    "incur": "0.10.0",
+    "typescript": "7.0.2",
+    "vite-plus": "1.8.0",
+    "zod": "4.6.7"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.23.0"
+}

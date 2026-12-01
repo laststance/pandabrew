@@ -1,0 +1,287 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+import { expect, test } from 'vite-plus/test'
+
+import { exec } from '../src/core/exec.ts'
+import { pathExists } from '../src/core/fs.ts'
+import { panda } from './support/cli.ts'
+import { makeApp, makeBin } from './support/fixtures.ts'
+import { REGISTRY, createWorld } from './support/world.ts'
+import type { World } from './support/world.ts'
+
+/** Registers the world's Registry, as a user does once per Mac. */
+async function withRegistry(world: World): Promise<World> {
+  await mkdir(world.buildDir, { recursive: true })
+  await panda(world, ['registry', 'set', REGISTRY])
+  return world
+}
+
+test('takes an App from a build folder to another folder through publish, search and install', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.2.0' })
+
+  // Act
+  const published = await panda(world, ['publish', app, '--description', 'Says hello', '--json'])
+  const searched = await panda(world, ['search', '--json'])
+  const installed = await panda(world, ['install', 'hello', '--json'])
+  const listed = await panda(world, ['list', '--json'])
+
+  // Assert
+  expect(published.json()).toMatchObject({
+    name: 'hello',
+    version: '1.2.0',
+    revision: 0,
+    status: 'published',
+  })
+  expect(searched.json()).toEqual({
+    registry: REGISTRY,
+    packages: [{ name: 'hello', version: '1.2.0', description: 'Says hello', installed: null }],
+    problems: [],
+  })
+  const target = path.join(world.paths.appDir, 'Hello.app')
+  expect(installed.json()).toMatchObject({
+    packages: [{ name: 'hello', status: 'installed', apps: [target] }],
+  })
+  expect(listed.json()).toMatchObject({
+    packages: [{ name: 'hello', version: '1.2.0', apps: [target], bins: [] }],
+  })
+  expect(await readFile(path.join(target, 'Contents', 'Resources', 'note.txt'), 'utf8')).toBe(
+    'bamboo\n',
+  )
+})
+
+test('shows a republished build as outdated and installs it with upgrade', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.2.0' })
+  await panda(world, ['publish', app])
+  await panda(world, ['install', 'hello'])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  await panda(world, ['publish', app])
+
+  // Act
+  const outdated = await panda(world, ['outdated', '--json'])
+  const upgraded = await panda(world, ['upgrade', '--json'])
+
+  // Assert
+  expect(outdated.json()).toMatchObject({
+    outdated: [{ name: 'hello', installed: '1.2.0', latest: '1.2.0_1' }],
+  })
+  expect(upgraded.json()).toMatchObject({
+    upgraded: [{ name: 'hello', revision: 1, previous: '1.2.0' }],
+    current: [],
+  })
+  const note = path.join(world.paths.appDir, 'Hello.app', 'Contents', 'Resources', 'note.txt')
+  expect(await readFile(note, 'utf8')).toBe('rebuilt\n')
+})
+
+test('installs a Bin that can then be run by its name', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho "hello from the bin"\n')
+  await panda(world, ['publish', bin, '--version', '0.1.0'])
+
+  // Act
+  const installed = await panda(world, ['install', 'hello', '--json'])
+
+  // Assert
+  expect(installed.code).toBe(0)
+  expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe(
+    'hello from the bin\n',
+  )
+})
+
+test('lists every published Artifact of a Package with info, newest first', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await panda(world, ['publish', app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  await panda(world, ['publish', app])
+
+  // Act
+  const info = await panda(world, ['info', 'hello', '--json'])
+
+  // Assert
+  expect(info.json()).toMatchObject({
+    name: 'hello',
+    registry: REGISTRY,
+    latest: '1.0.0_1',
+    installed: null,
+    apps: ['Hello.app'],
+    artifacts: [
+      { version: '1.0.0_1', arch: 'universal' },
+      { version: '1.0.0', arch: 'universal' },
+    ],
+  })
+})
+
+test('uninstalls with the rm alias and leaves the App in the Trash', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  await panda(world, ['publish', await makeApp(world.buildDir, 'Hello.app')])
+  await panda(world, ['install', 'hello'])
+
+  // Act
+  const removed = await panda(world, ['rm', 'hello', '--json'])
+
+  // Assert
+  expect(removed.code).toBe(0)
+  expect(await pathExists(path.join(world.paths.appDir, 'Hello.app'))).toBe(false)
+  expect(await pathExists(path.join(world.paths.trashDir ?? '', 'Hello.app'))).toBe(true)
+  expect((await panda(world, ['ls', '--json'])).json()).toEqual({ packages: [] })
+})
+
+test('creates a private Registry with registry init and uses it from then on', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+
+  // Act
+  const created = await panda(world, ['registry', 'init', 'panda-tester/my-apps', '--json'])
+  const shown = await panda(world, ['registry', 'show', '--json'])
+
+  // Assert
+  expect(created.json()).toMatchObject({
+    registry: 'panda-tester/my-apps',
+    private: true,
+    created: true,
+  })
+  expect(shown.json()).toEqual({ registry: 'panda-tester/my-apps' })
+  expect(world.github.repo('panda-tester/my-apps').private).toBe(true)
+  expect(world.github.repo('panda-tester/my-apps').files.get('README.md')).toContain(
+    'panda registry set panda-tester/my-apps',
+  )
+})
+
+test('accepts the web address of a repository for registry set', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+
+  // Act
+  const set = await panda(world, [
+    'registry',
+    'set',
+    `https://github.com/${REGISTRY}.git`,
+    '--json',
+  ])
+
+  // Assert
+  expect(set.json()).toMatchObject({ registry: REGISTRY, private: true, canPublish: true })
+})
+
+test('exits with an error that names registry set when no Registry is registered', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+
+  // Act
+  const result = await panda(world, ['search', '--json'])
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    code: 'NO_REGISTRY',
+    message: 'No Registry is registered on this Mac.',
+  })
+})
+
+test('exits with an error instead of replacing an App it did not install, until --force is given', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  await panda(world, ['publish', await makeApp(world.buildDir, 'Hello.app')])
+  const existing = await makeApp(world.paths.appDir, 'Hello.app')
+  await writeFile(path.join(existing, 'Contents', 'Resources', 'note.txt'), 'copied by hand\n')
+
+  // Act
+  const refused = await panda(world, ['install', 'hello', '--json'])
+  const forced = await panda(world, ['install', 'hello', '--force', '--json'])
+
+  // Assert
+  expect(refused.code).toBe(1)
+  expect(refused.json()).toMatchObject({ code: 'NEEDS_FORCE' })
+  expect(forced.code).toBe(0)
+  expect(await readFile(path.join(existing, 'Contents', 'Resources', 'note.txt'), 'utf8')).toBe(
+    'bamboo\n',
+  )
+})
+
+test('reports a rejected GitHub token with a hint about how to log in', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+
+  // Act
+  const result = await panda(world, ['search', '--json'], {
+    env: { PANDABREW_GITHUB_TOKEN: 'expired' },
+  })
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    code: 'NO_TOKEN',
+    message: 'GitHub rejected the token.',
+  })
+})
+
+test('passes every doctor check in a working setup', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  await mkdir(world.paths.appDir, { recursive: true })
+
+  // Act
+  const result = await panda(world, ['doctor', '--json'])
+
+  // Assert
+  expect(result.json()).toMatchObject({
+    ok: true,
+    checks: [
+      { name: 'GitHub token', status: 'ok', detail: 'panda-tester, from PANDABREW_GITHUB_TOKEN' },
+      {
+        name: 'Registry',
+        status: 'ok',
+        detail: 'panda-tester/registry, private, read and publish',
+      },
+      { name: 'App folder', status: 'ok' },
+      { name: 'Bin folder', status: 'ok' },
+      { name: 'Installed Packages', status: 'ok', detail: '0 installed, all in place' },
+    ],
+  })
+})
+
+test('prints a dry run plan without uploading anything', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '3.0.0' })
+
+  // Act
+  const result = await panda(world, ['publish', app, '--dry-run', '--json'])
+
+  // Assert
+  expect(result.json()).toMatchObject({
+    status: 'dry-run',
+    name: 'hello',
+    version: '3.0.0',
+    newPackage: true,
+  })
+  expect(world.repo.releases).toEqual([])
+})
+
+test('shows a person the installed Packages as a table and progress lines during an install', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  await panda(world, ['publish', await makeApp(world.buildDir, 'Hello.app', { version: '1.2.0' })])
+
+  // Act
+  const installed = await panda(world, ['install', 'hello'], { tty: true })
+  const listed = await panda(world, ['list'], { tty: true })
+
+  // Assert
+  const target = path.join(world.paths.appDir, 'Hello.app')
+  expect(installed.stdout).toContain('🐼 Installing hello 1.2.0')
+  expect(installed.stdout).toContain(`✓ ${target}`)
+  expect(installed.stdout).toContain('🎋 hello 1.2.0 installed')
+  expect(listed.stdout).toContain(`hello  1.2.0  ${target}`)
+})

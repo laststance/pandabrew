@@ -1,0 +1,319 @@
+import { readdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+import { expect, test } from 'vite-plus/test'
+
+import { pandaErrorOf } from './support/errors.ts'
+import { machOHeader, makeApp, makeBin } from './support/fixtures.ts'
+import { REGISTRY, createWorld } from './support/world.ts'
+
+test('publishes an App as the first Artifact of a new Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome.status).toBe('published')
+  expect(outcome.newPackage).toBe(true)
+  const manifest = world.manifest('hello')
+  expect(manifest?.artifacts).toHaveLength(1)
+  expect(manifest?.artifacts[0]).toMatchObject({
+    version: '1.0.0',
+    revision: 0,
+    arch: 'universal',
+    publishedAt: '2026-12-02T03:00:00.000Z',
+    apps: ['Hello.app'],
+    bins: [],
+  })
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-1.0.0'])
+  expect(world.repo.releases[0]?.assets.map((asset) => asset.name)).toEqual([
+    'hello-1.0.0-universal.tar.zst',
+  ])
+  expect(world.repo.commits.at(-1)).toBe('Publish hello 1.0.0')
+})
+
+test('raises the Revision when the same Version is published with changed content', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'a rebuilt app\n')
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome.revision).toBe(1)
+  expect(world.manifest('hello')?.artifacts.map((artifact) => artifact.revision)).toEqual([0, 1])
+  expect(world.repo.releases.map((release) => release.tag)).toEqual([
+    'hello-1.0.0',
+    'hello-1.0.0_1',
+  ])
+  expect(world.repo.commits.at(-1)).toBe('Publish hello 1.0.0_1')
+})
+
+test('does not publish again when nothing changed since the latest Artifact', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app])
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome.status).toBe('unchanged')
+  expect(outcome.revision).toBe(0)
+  expect(world.repo.releases).toHaveLength(1)
+  expect(world.manifest('hello')?.artifacts).toHaveLength(1)
+})
+
+test('starts a new Version at Revision 0 when the App reports a higher Version', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+  const rebuilt = await makeApp(path.join(world.buildDir, 'next'), 'Hello.app', {
+    version: '1.1.0',
+  })
+
+  // Act
+  const outcome = await world.publish([rebuilt])
+
+  // Assert
+  expect(outcome.version).toBe('1.1.0')
+  expect(outcome.revision).toBe(0)
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-1.0.0', 'hello-1.1.0'])
+})
+
+test('takes --version over the Version the App reports', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+
+  // Act
+  const outcome = await world.publish([app], { version: '2.0.0-beta.1' })
+
+  // Assert
+  expect(outcome.version).toBe('2.0.0-beta.1')
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-2.0.0-beta.1'])
+})
+
+test('takes --name over the name derived from the App', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app')
+
+  // Act
+  const outcome = await world.publish([app], { name: 'greeter' })
+
+  // Assert
+  expect(outcome.name).toBe('greeter')
+  expect(world.manifest('greeter')?.name).toBe('greeter')
+})
+
+test('stores the description and keeps it when a later Publish gives none', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app], { description: 'Says hello' })
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'changed\n')
+
+  // Act
+  await world.publish([app])
+
+  // Assert
+  expect(world.manifest('hello')?.description).toBe('Says hello')
+})
+
+test('asks for --version on the first Publish of a Package that has only a Bin', async () => {
+  // Arrange
+  const world = await createWorld()
+  const bin = await makeBin(world.buildDir, 'hello')
+
+  // Act
+  const error = await pandaErrorOf(world.publish([bin]))
+
+  // Assert
+  expect(error.code).toBe('INVALID_INPUT')
+  expect(error.message).toBe('hello has no Version yet.')
+  expect(error.hint).toBe('Pass one with --version, for example `--version 1.0.0`.')
+})
+
+test('keeps the Version of a Bin-only Package and raises the Revision when --version is left out', async () => {
+  // Arrange
+  const world = await createWorld()
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.3.0' })
+  await writeFile(bin, '#!/bin/sh\necho two\n')
+
+  // Act
+  const outcome = await world.publish([bin])
+
+  // Assert
+  expect(outcome.version).toBe('0.3.0')
+  expect(outcome.revision).toBe(1)
+})
+
+test('publishes an App and a Bin together as one Package named after the App', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Strata.app', { version: '0.1.0' })
+  const bin = await makeBin(path.join(world.buildDir, 'target'), 'strata')
+
+  // Act
+  const outcome = await world.publish([app, bin])
+
+  // Assert
+  expect(outcome.name).toBe('strata')
+  expect(world.manifest('strata')?.artifacts[0]).toMatchObject({
+    apps: ['Strata.app'],
+    bins: ['strata'],
+  })
+})
+
+test('records the architecture of an Apple silicon build in the Manifest and the archive name', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { content: machOHeader(['arm64']) })
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome.arch).toBe('arm64')
+  expect(world.repo.releases[0]?.assets[0]?.name).toBe('hello-1.0.0-arm64.tar.zst')
+})
+
+test('reports what a dry run would publish without changing the Registry', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+
+  // Act
+  const outcome = await world.publish([app], { dryRun: true })
+
+  // Assert
+  expect(outcome).toMatchObject({
+    status: 'dry-run',
+    name: 'hello',
+    version: '1.0.0',
+    revision: 0,
+    newPackage: true,
+  })
+  expect(world.repo.releases).toEqual([])
+  expect(world.manifest('hello')).toBe(undefined)
+})
+
+test('records the Package as installed when its App is published from the application folder', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.paths.appDir, 'Hello.app', { version: '1.0.0' })
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome.recordedAsInstalled).toBe(true)
+  expect(await world.receipts.read('hello')).toMatchObject({
+    name: 'hello',
+    version: '1.0.0',
+    revision: 0,
+    registry: REGISTRY,
+    apps: [{ name: 'Hello.app', path: path.join(world.paths.appDir, 'Hello.app') }],
+    bins: [],
+  })
+})
+
+test('does not record a Package published from a build folder as installed', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app')
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome.recordedAsInstalled).toBe(false)
+  expect(await world.receipts.read('hello')).toBe(undefined)
+})
+
+test('keeps a failed upload out of the Manifest and cleans up after it on the next Publish', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.github.failNext({ method: 'POST', path: /\/assets$/ }, 500, 'storage is down')
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+  const manifestAfterFailure = world.manifest('hello')
+  const retry = await world.publish([app])
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(manifestAfterFailure).toBe(undefined)
+  expect(retry).toMatchObject({ status: 'published', revision: 0 })
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-1.0.0'])
+  expect(world.repo.releases[0]?.assets).toHaveLength(1)
+})
+
+test('writes the Manifest again when the Registry changed while the archive was uploading', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.github.failNext(
+    { method: 'PUT', path: /\/contents\/packages\/hello\.json$/ },
+    409,
+    'conflict',
+  )
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome.status).toBe('published')
+  expect(world.manifest('hello')?.artifacts).toHaveLength(1)
+})
+
+test('uploads the archive with its length instead of chunked encoding', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app')
+
+  // Act
+  await world.publish([app])
+
+  // Assert
+  const upload = world.github.requests.find((request) => request.path.endsWith('/assets'))
+  const stored = world.repo.releases[0]?.assets[0]?.content.length
+  expect(upload?.contentLength).toBe(String(stored))
+  expect(upload?.transferEncoding).toBe(undefined)
+})
+
+test('removes its temporary archive after a Publish', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app')
+
+  // Act
+  await world.publish([app])
+
+  // Assert
+  expect(await readdir(world.paths.tmpDir)).toEqual([])
+})
+
+test('refuses to publish without write access to the Registry and says why', async () => {
+  // Arrange
+  const world = await createWorld()
+  world.repo.push = false
+  const app = await makeApp(world.buildDir, 'Hello.app')
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(error.hint).toBe('The token may lack the "repo" scope, or write access to the Registry.')
+})
