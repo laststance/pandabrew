@@ -1,8 +1,8 @@
-import { access, constants } from 'node:fs/promises'
+import { access, constants, readdir } from 'node:fs/promises'
 
 import { readConfig } from '../core/config.ts'
 import { PandaError } from '../core/errors.ts'
-import { pathExists } from '../core/fs.ts'
+import { isLinkTo, pathExists } from '../core/fs.ts'
 import { GitHubClient } from '../features/registry/github.ts'
 import { findToken } from '../features/registry/token.ts'
 import { print, runCommand } from './runtime.ts'
@@ -35,7 +35,10 @@ export function registerDoctorCommand(cli: PandaCli): void {
           runtime,
           checks.map((check) => `${mark[check.status]} ${check.name}: ${check.detail}`),
         )
-        return { ok: checks.every((check) => check.status !== 'fail'), checks }
+        const ok = checks.every((check) => check.status !== 'fail')
+        // A failed check fails the command, so a script can rely on the exit code; the checks stay in the output.
+        if (!ok) process.exitCode = 1
+        return { ok, checks }
       }),
   })
 }
@@ -53,6 +56,7 @@ async function diagnose(runtime: Runtime): Promise<Check[]> {
     await checkAppFolder(runtime),
     checkBinFolder(runtime),
     await checkReceipts(runtime),
+    await checkReplaced(runtime),
   ]
 }
 
@@ -143,12 +147,17 @@ function checkBinFolder(runtime: Runtime): Check {
       }
 }
 
-/** Looks for Receipts whose App was removed by hand. */
+/** Looks for Receipts whose App or Bin was removed by hand. */
 async function checkReceipts(runtime: Runtime): Promise<Check> {
   const receipts = await runtime.receipts.list()
   const gone: string[] = []
   for (const receipt of receipts) {
     for (const app of receipt.apps) if (!(await pathExists(app.path))) gone.push(app.path)
+    for (const bin of receipt.bins) {
+      // A Bin is in place when the link is Pandabrew's and the file behind it exists.
+      const linked = (await isLinkTo(bin.path, bin.target)) && (await pathExists(bin.target))
+      if (!linked) gone.push(bin.path)
+    }
   }
   return gone.length === 0
     ? {
@@ -160,6 +169,25 @@ async function checkReceipts(runtime: Runtime): Promise<Check> {
         name: 'Installed Packages',
         status: 'warn',
         detail: `missing: ${gone.join(', ')}; reinstall with \`panda install\``,
+      }
+}
+
+/**
+ * Looks for Apps that were replaced but could not go to the Trash, or that an interrupted
+ * Install left aside. They are kept on purpose: only the user decides what happens to them.
+ */
+async function checkReplaced(runtime: Runtime): Promise<Check> {
+  const { replacedDir } = runtime.paths
+  const kept: string[] = []
+  for (const holder of await readdir(replacedDir).catch(() => [])) {
+    for (const entry of await readdir(`${replacedDir}/${holder}`).catch(() => [])) kept.push(entry)
+  }
+  return kept.length === 0
+    ? { name: 'Replaced Apps', status: 'ok', detail: 'none kept' }
+    : {
+        name: 'Replaced Apps',
+        status: 'warn',
+        detail: `${kept.join(', ')} kept in ${replacedDir}; move them where you want them, or delete them`,
       }
 }
 

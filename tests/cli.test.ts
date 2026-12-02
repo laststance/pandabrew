@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { expect, test } from 'vite-plus/test'
@@ -247,8 +247,64 @@ test('passes every doctor check in a working setup', async () => {
       { name: 'App folder', status: 'ok' },
       { name: 'Bin folder', status: 'ok' },
       { name: 'Installed Packages', status: 'ok', detail: '0 installed, all in place' },
+      { name: 'Replaced Apps', status: 'ok', detail: 'none kept' },
     ],
   })
+  expect(result.code).toBe(0)
+})
+
+test('fails doctor with exit code 1 when no Registry is registered, and still lists every check', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+  await mkdir(world.paths.appDir, { recursive: true })
+
+  // Act
+  const result = await panda(world, ['doctor', '--json'], { env: { PATH: '/usr/bin:/bin' } })
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    ok: false,
+    checks: [
+      { name: 'GitHub token', status: 'ok' },
+      {
+        name: 'Registry',
+        status: 'fail',
+        detail: 'none registered; run `panda registry set <owner/repo>`',
+      },
+      { name: 'App folder', status: 'ok' },
+      { name: 'Bin folder', status: 'warn' },
+      { name: 'Installed Packages', status: 'ok' },
+      { name: 'Replaced Apps', status: 'ok' },
+    ],
+  })
+})
+
+test('points doctor at a Bin whose file was deleted by hand and at an App folder that cannot be written', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  await rm(world.paths.packagesDir, { recursive: true })
+
+  // Act
+  const result = await panda(world, ['doctor', '--json'])
+
+  // Assert
+  const checks = (result.json() as { checks: { name: string; status: string; detail: string }[] })
+    .checks
+  expect(checks.find((check) => check.name === 'Installed Packages')).toEqual({
+    name: 'Installed Packages',
+    status: 'warn',
+    detail: `missing: ${path.join(world.paths.binDir, 'hello')}; reinstall with \`panda install\``,
+  })
+  expect(checks.find((check) => check.name === 'App folder')).toEqual({
+    name: 'App folder',
+    status: 'fail',
+    detail: `${world.paths.appDir} is not writable; set PANDABREW_APP_DIR`,
+  })
+  expect(result.code).toBe(1)
 })
 
 test('prints a dry run plan without uploading anything', async () => {
