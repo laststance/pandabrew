@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { expect, onTestFinished, test } from 'vite-plus/test'
 
+import { pandaErrorOf } from '../../../tests/support/errors.ts'
 import { makeApp, tempDir } from '../../../tests/support/fixtures.ts'
 import { resolvePaths } from '../../core/paths.ts'
 import { createMacSystem } from './system.ts'
@@ -46,17 +47,32 @@ test('recognises a running App by the path of its executable, and no other App',
   expect(other).toEqual([])
 })
 
-test('ends an App that does not answer the request to quit', async () => {
+test('ends an App that does not answer the request to quit when it is forced', async () => {
   // Arrange
   const root = await tempDir('system')
   const { app, pid } = await startNapper(root)
   const system = systemIn(root)
 
   // Act
-  await system.quitApp(app, [pid])
+  await system.quitApp(app, [pid], true)
 
   // Assert
   expect(await system.runningPids(app)).toEqual([])
+})
+
+test('leaves an App that does not quit running unless it is forced, because it may hold unsaved work', async () => {
+  // Arrange
+  const root = await tempDir('system')
+  const { app, pid } = await startNapper(root)
+  const system = systemIn(root)
+
+  // Act
+  const error = await pandaErrorOf(system.quitApp(app, [pid], false))
+
+  // Assert
+  expect(error.code).toBe('SYSTEM_ERROR')
+  expect(error.message).toBe('Napper.app did not quit.')
+  expect(await system.runningPids(app)).toEqual([pid])
 })
 
 test('numbers a second item of the same name in the Trash instead of replacing the first', async () => {

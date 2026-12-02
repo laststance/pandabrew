@@ -26,6 +26,8 @@ panda upgrade      # move all of them to it
 panda upgrade rnote
 ```
 
+When one Package cannot be upgraded (its App is running and nobody can be asked, say), the others are upgraded all the same. The result lists it under `failed`, and the command exits with 1.
+
 Upgrading follows whatever was published last, also back to an older Version.
 
 ## Uninstall
@@ -46,7 +48,7 @@ Pandabrew replaces only what it installed itself without asking. For everything 
 | You put a file of your own where the link of a Bin was       | asks whether to replace it | stops; needs `--force`      |
 | The App to replace or remove is running                      | asks whether to quit it    | stops; needs `--force`      |
 
-Whatever is replaced goes to the Trash, not away. If the Trash cannot take an App, the App is kept in `~/.pandabrew/replaced` and `panda doctor` reminds you of it. A running App is asked to quit the way Cmd-Q does, and is opened again after an upgrade.
+Whatever is replaced goes to the Trash, not away. If the Trash cannot take an App, the App is kept in `~/.pandabrew/replaced` and `panda doctor` reminds you of it. A running App is asked to quit the way Cmd-Q does, and is opened again after an upgrade. An App that stays open, for example because it asks whether to save, is left alone and the command stops; only `--force` ends it.
 
 `--force` (`-f`) answers yes to these questions and also reinstalls a Package that is already installed.
 

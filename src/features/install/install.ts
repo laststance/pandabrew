@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises'
 import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
+import type { PandaErrorCode } from '../../core/errors.ts'
 import { isLinkTo, movePath, pathExists, removeStaleWork, samePlace } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
 import { requireConsent } from '../../core/prompter.ts'
@@ -61,12 +62,22 @@ export type SkippedPackage = {
   reason: string
 }
 
+/** A Package that `panda upgrade` tried to upgrade and could not. */
+export type FailedPackage = {
+  name: string
+  code: PandaErrorCode
+  message: string
+  hint: string | undefined
+}
+
 /** The result of `panda upgrade`. */
 export type UpgradeOutcome = {
   upgraded: InstallOutcome[]
   /** Packages that already have the latest Artifact. */
   current: string[]
   skipped: SkippedPackage[]
+  /** Packages whose upgrade failed; the others were still upgraded. */
+  failed: FailedPackage[]
 }
 
 /** An installed Package for which the Registry has a newer Artifact. */
@@ -161,22 +172,34 @@ export async function upgradePackages(
   const receipts = await selectReceipts(context, names)
   const checks = await checkForUpdates(context, receipts)
 
-  const outcome: UpgradeOutcome = { upgraded: [], current: [], skipped: [] }
+  const outcome: UpgradeOutcome = { upgraded: [], current: [], skipped: [], failed: [] }
   for (const check of checks) {
     if (check.skipped !== undefined)
       outcome.skipped.push({ name: check.receipt.name, reason: check.skipped })
     else if (check.latest === undefined) outcome.current.push(check.receipt.name)
     else {
-      outcome.upgraded.push(
-        await placeArtifact(
-          context,
-          check.receipt.name,
-          check.latest,
-          check.receipt,
-          options,
-          'upgraded',
-        ),
-      )
+      try {
+        outcome.upgraded.push(
+          await placeArtifact(
+            context,
+            check.receipt.name,
+            check.latest,
+            check.receipt,
+            options,
+            'upgraded',
+          ),
+        )
+      } catch (error) {
+        // One Package that cannot be upgraded does not keep the others from it.
+        // A run the user cancelled stops at once.
+        if (!(error instanceof PandaError) || error.code === 'CANCELLED') throw error
+        outcome.failed.push({
+          name: check.receipt.name,
+          code: error.code,
+          message: error.message,
+          hint: error.hint,
+        })
+      }
     }
   }
   return outcome
@@ -247,7 +270,7 @@ export async function uninstallPackage(
     // Already removed by hand: nothing to do.
     if (!(await pathExists(app.path))) continue
     const pids = running.get(app.path)
-    if (pids !== undefined) await context.system.quitApp(app.path, pids)
+    if (pids !== undefined) await context.system.quitApp(app.path, pids, options.force)
     await context.system.trash(app.path)
     removed.push(app.path)
     context.reporter.done(`${app.path} moved to the Trash`)
@@ -300,7 +323,15 @@ async function checkForUpdates(
 ): Promise<UpdateCheck[]> {
   return Promise.all(
     receipts.map(async (receipt): Promise<UpdateCheck> => {
-      const manifest = await context.registry.readManifest(receipt.name)
+      let manifest: Awaited<ReturnType<Registry['readManifest']>>
+      try {
+        manifest = await context.registry.readManifest(receipt.name)
+      } catch (error) {
+        // A Manifest this version cannot read concerns that Package only.
+        if (error instanceof PandaError && error.code === 'INVALID_MANIFEST')
+          return { receipt, skipped: error.message }
+        throw error
+      }
       if (manifest === undefined)
         return { receipt, skipped: `no longer in ${context.registry.repo}` }
       try {
@@ -548,7 +579,7 @@ async function placeApp(
     // It was started while the download ran: ask now.
     if (!placing.mayQuit.has(app.path))
       await requireConsent(context.prompter, options.force, quitQuestion(app.name))
-    await system.quitApp(app.path, pids)
+    await system.quitApp(app.path, pids, options.force)
     placing.relaunch.push(app.path)
   }
   // Keep the current App within reach until the new one is in place.

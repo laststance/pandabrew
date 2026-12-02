@@ -21,11 +21,16 @@ fail() {
 
 main() {
   [ "$(uname -s)" = "Darwin" ] || fail "Pandabrew runs on macOS only."
-  case "$(uname -m)" in
-    arm64) target="darwin-arm64" ;;
-    x86_64) target="darwin-x64" ;;
-    *) fail "unsupported architecture: $(uname -m)" ;;
-  esac
+  # Ask the hardware first: in a shell under Rosetta, uname says x86_64 on Apple silicon.
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
+    target="darwin-arm64"
+  else
+    case "$(uname -m)" in
+      arm64) target="darwin-arm64" ;;
+      x86_64) target="darwin-x64" ;;
+      *) fail "unsupported architecture: $(uname -m)" ;;
+    esac
+  fi
 
   install_dir="${PANDABREW_INSTALL_DIR:-$HOME/.local/bin}"
   version="${PANDABREW_VERSION:-}"

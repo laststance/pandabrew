@@ -46,7 +46,11 @@ export type MacSystem = {
    * @param pids - The processes found by {@link MacSystem.runningPids}.
    * @throws PandaError `SYSTEM_ERROR` when the App is still running after it was asked and signalled.
    */
-  quitApp(appPath: string, pids: number[]): Promise<void>
+  /**
+   * Asks an App to quit and waits for it. An App that stays open (it may be asking about
+   * unsaved work) is ended only when `force` is set; otherwise this throws `SYSTEM_ERROR`.
+   */
+  quitApp(appPath: string, pids: number[], force: boolean): Promise<void>
   /**
    * Opens an App without bringing it to the front.
    *
@@ -95,13 +99,20 @@ export function createMacSystem(paths: PandaPaths): MacSystem {
       return pids
     },
 
-    async quitApp(appPath, pids) {
+    async quitApp(appPath, pids, force) {
       // Ask the way Cmd-Q does, so the App can save its state. AppleScript takes a full path as the application.
       const quoted = appPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
       await exec('/usr/bin/osascript', ['-e', `tell application "${quoted}" to quit`], {
         timeoutMs: QUIT_GRACE_MS,
       })
       if (await waitForExit(pids, QUIT_GRACE_MS)) return
+      // Still open: it may be asking whether to save. Ending it now would lose that work,
+      // so only --force goes on.
+      if (!force) {
+        throw new PandaError('SYSTEM_ERROR', `${path.basename(appPath)} did not quit.`, {
+          hint: 'It may be asking about unsaved work. Finish in the App and run the command again, or pass --force to end it.',
+        })
+      }
 
       // It did not answer (no consent for automation, or no event loop): signal it.
       for (const pid of pids) {

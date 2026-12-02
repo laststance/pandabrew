@@ -131,6 +131,7 @@ export async function createWorld(): Promise<World> {
     registry,
     receipts,
     reporter: silentReporter,
+    prompter: undefined,
     now,
   })
 
@@ -162,7 +163,7 @@ export async function createWorld(): Promise<World> {
     }),
     publishContext,
     publish: (inputs, options = {}) =>
-      publishPackage(publishContext(), inputs, { dryRun: false, ...options }),
+      publishPackage(publishContext(), inputs, { dryRun: false, force: false, ...options }),
     manifest(name) {
       const text = repo.files.get(`packages/${name}.json`)
       return text === undefined ? undefined : parseManifest(text, name)

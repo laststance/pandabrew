@@ -30,8 +30,12 @@ export function registerPublishCommand(cli: PandaCli): void {
         ),
       description: z.string().optional().describe('One-line description of the Package'),
       dryRun: z.boolean().optional().describe('Show what would be published without uploading'),
+      force: z
+        .boolean()
+        .optional()
+        .describe('Do not ask when an App or Bin of the Package is left out'),
     }),
-    alias: { name: 'n', description: 'd' },
+    alias: { name: 'n', description: 'd', force: 'f' },
     examples: [
       {
         args: { paths: ['release/mac-arm64/Rnote.app'] },
@@ -53,6 +57,7 @@ export function registerPublishCommand(cli: PandaCli): void {
             registry,
             receipts: runtime.receipts,
             reporter: runtime.reporter,
+            prompter: runtime.prompter,
             now: () => new Date(),
           },
           c.args.paths,
@@ -61,6 +66,7 @@ export function registerPublishCommand(cli: PandaCli): void {
             version: c.options.version,
             description: c.options.description,
             dryRun: c.options.dryRun ?? false,
+            force: c.options.force ?? false,
           },
         )
 

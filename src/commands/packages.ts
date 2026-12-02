@@ -64,7 +64,13 @@ export function registerPackageCommands(cli: PandaCli): void {
         })
         for (const skipped of outcome.skipped)
           runtime.reporter.warn(`${skipped.name} skipped: ${skipped.reason}`)
-        if (outcome.upgraded.length === 0) runtime.reporter.success('Everything is up to date')
+        for (const failed of outcome.failed) {
+          const hint = failed.hint === undefined ? '' : ` ${failed.hint}`
+          runtime.reporter.warn(`${failed.name} not upgraded: ${failed.message}${hint}`)
+        }
+        // A Package that could not be upgraded fails the command; the others are upgraded all the same.
+        if (outcome.failed.length > 0) process.exitCode = 1
+        else if (outcome.upgraded.length === 0) runtime.reporter.success('Everything is up to date')
         return outcome
       }),
   })

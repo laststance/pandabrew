@@ -438,11 +438,13 @@ test('refuses to quit a running App when nobody can be asked, and leaves it as i
   world.system.running.add(path.join(world.paths.appDir, 'Hello.app'))
 
   // Act
-  const error = await pandaErrorOf(upgradePackages(world.installContext(), [], { force: false }))
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
 
   // Assert
-  expect(error.code).toBe('NEEDS_FORCE')
-  expect(error.message).toBe('Hello.app is running.')
+  expect(outcome.upgraded).toEqual([])
+  expect(outcome.failed.map((entry) => [entry.name, entry.code, entry.message])).toEqual([
+    ['hello', 'NEEDS_FORCE', 'Hello.app is running.'],
+  ])
   expect(world.system.quit).toEqual([])
   expect(await installedNote(world)).toBe('first\n')
 })
@@ -457,7 +459,7 @@ test('reports a Package that already has the latest Artifact as current', async 
   const outcome = await upgradePackages(world.installContext(), [], { force: false })
 
   // Assert
-  expect(outcome).toEqual({ upgraded: [], current: ['hello'], skipped: [] })
+  expect(outcome).toEqual({ upgraded: [], current: ['hello'], skipped: [], failed: [] })
 })
 
 test('skips a Package that is no longer in the Registry instead of failing the upgrade', async () => {
@@ -497,7 +499,7 @@ test('removes the command of a Bin that the new Artifact no longer has', async (
   await world.publish([app, bin])
   await installPackage(world.installContext(), { name: 'hello' }, { force: false })
   await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'app only now\n')
-  await world.publish([app])
+  await world.publish([app], { force: true })
 
   // Act
   await upgradePackages(world.installContext(), [], { force: false })
@@ -692,10 +694,12 @@ test('asks before replacing a command the user put in place of the installed lin
   await world.publish([bin])
 
   // Act
-  const error = await pandaErrorOf(upgradePackages(world.installContext(), [], { force: false }))
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
 
   // Assert
-  expect(error.code).toBe('NEEDS_FORCE')
+  expect(outcome.failed.map((entry) => [entry.name, entry.code])).toEqual([
+    ['hello', 'NEEDS_FORCE'],
+  ])
   expect(await readFile(link, 'utf8')).toBe('#!/bin/sh\necho mine\n')
 })
 
@@ -1017,4 +1021,56 @@ test('offers a build that was withdrawn and published again under the same Versi
       'utf8',
     ),
   ).toBe('fixed\n')
+})
+
+test('upgrades the other Packages when one of them needs an answer nobody can give', async () => {
+  // Arrange
+  const world = await createWorld()
+  for (const name of ['aaa', 'bbb', 'ccc']) {
+    const app = await makeApp(path.join(world.buildDir, name), `${name}.app`, { version: '1.0.0' })
+    await world.publish([app], { name })
+    await installPackage(world.installContext(), { name }, { force: false })
+    await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'second build\n')
+    await world.publish([app], { name })
+  }
+  world.system.running.add(path.join(world.paths.appDir, 'bbb.app'))
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome.upgraded.map((entry) => entry.name)).toEqual(['aaa', 'ccc'])
+  expect(outcome.failed).toEqual([
+    {
+      name: 'bbb',
+      code: 'NEEDS_FORCE',
+      message: 'bbb.app is running.',
+      hint: 'Run the command again with --force to go ahead.',
+    },
+  ])
+  expect((await world.receipts.read('bbb'))?.revision).toBe(0)
+})
+
+test('skips a Package whose Manifest this version cannot read and upgrades the rest', async () => {
+  // Arrange
+  const world = await createWorld()
+  for (const name of ['aaa', 'bbb']) {
+    const app = await makeApp(path.join(world.buildDir, name), `${name}.app`, { version: '1.0.0' })
+    await world.publish([app], { name })
+    await installPackage(world.installContext(), { name }, { force: false })
+    await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'second build\n')
+    await world.publish([app], { name })
+  }
+  // A value a later Pandabrew might write and this one does not know.
+  const manifest = world.repo.files.get('packages/aaa.json') ?? ''
+  world.repo.files.set('packages/aaa.json', manifest.replaceAll('"universal"', '"arm64e"'))
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+  const report = await findOutdated(world.installContext())
+
+  // Assert
+  expect(outcome.upgraded.map((entry) => entry.name)).toEqual(['bbb'])
+  expect(outcome.skipped.map((entry) => entry.name)).toEqual(['aaa'])
+  expect(report.skipped.map((entry) => entry.name)).toEqual(['aaa'])
 })

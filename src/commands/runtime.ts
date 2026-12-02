@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import type { Cli } from 'incur'
 
 import { readConfig, requireRegistry } from '../core/config.ts'
@@ -98,8 +99,29 @@ function createRuntime(c: Pick<CommandContext, 'agent' | 'formatExplicit'>): Run
     human,
     reporter: human ? createHumanReporter() : silentReporter,
     prompter: human && process.stdin.isTTY ? createTerminalPrompter() : undefined,
-    host: process.arch === 'arm64' ? 'arm64' : 'x64',
+    host: hostArch(),
     receipts: new ReceiptStore(paths.receiptsDir),
+  }
+}
+
+/**
+ * Finds this Mac's architecture.
+ *
+ * `process.arch` is not enough: under Rosetta (a terminal opened with Rosetta, an Intel
+ * build of Node.js carried over from an older Mac) it says `x64` on Apple silicon, and every
+ * Artifact built for `arm64` would be refused. So an `x64` process asks the hardware.
+ */
+function hostArch(): HostArch {
+  if (process.arch === 'arm64') return 'arm64'
+  try {
+    const answer = execFileSync('/usr/sbin/sysctl', ['-n', 'hw.optional.arm64'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    return answer.trim() === '1' ? 'arm64' : 'x64'
+  } catch {
+    // An Intel Mac does not know the key.
+    return 'x64'
   }
 }
 

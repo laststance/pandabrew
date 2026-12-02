@@ -458,7 +458,7 @@ test('keeps the Receipt of a Package that also has a Bin installed when only its
   await writeFile(path.join(installed, 'Contents', 'Resources', 'note.txt'), 'rebuilt in place\n')
 
   // Act
-  const outcome = await world.publish([installed], { name: 'hello' })
+  const outcome = await world.publish([installed], { name: 'hello', force: true })
 
   // Assert
   expect(outcome.recordedAsInstalled).toBe(false)
@@ -467,4 +467,42 @@ test('keeps the Receipt of a Package that also has a Bin installed when only its
     revision: 0,
     bins: [{ name: 'hello-cli' }],
   })
+})
+
+test('says in a dry run which App a Publish would leave out of the Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'STRATA.app', { version: '0.1.0' })
+  const bin = await makeBin(world.buildDir, 'strata')
+  await world.publish([app, bin], { name: 'strata' })
+
+  // Act
+  const outcome = await world.publish([bin], { dryRun: true })
+
+  // Assert
+  expect(outcome.dropped).toEqual({ apps: ['STRATA.app'], bins: [] })
+  expect(outcome.artifact).toBe('0.1.0_1')
+})
+
+test('does not publish a Package without an App it had when nobody can be asked, until it is forced', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'STRATA.app', { version: '0.1.0' })
+  const bin = await makeBin(world.buildDir, 'strata')
+  await world.publish([app, bin], { name: 'strata' })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([bin]))
+  const forced = await world.publish([bin], { force: true })
+
+  // Assert
+  expect(error.code).toBe('NEEDS_FORCE')
+  expect(error.message).toBe(
+    'This Publish leaves STRATA.app out of strata; an upgrade would remove it from every Mac.',
+  )
+  expect(forced.status).toBe('published')
+  expect(world.manifest('strata')?.artifacts.map((artifact) => artifact.apps)).toEqual([
+    ['STRATA.app'],
+    [],
+  ])
 })

@@ -47,6 +47,7 @@ Pandabrew reads the architecture from the main executables: `arm64`, `x64`, or `
 | `--version`           | Version of this build                                           |
 | `--description`, `-d` | One line shown by `panda search`; kept until you change it      |
 | `--dry-run`           | Show the name, Version, architecture and size without uploading |
+| `--force`, `-f`       | Do not ask when an App or Bin of the Package is left out        |
 
 ## Publishing from /Applications
 
@@ -55,3 +56,7 @@ When you publish an App straight from the folder Pandabrew installs to, for exam
 ## If a Publish is interrupted
 
 The Manifest is written last. Until then no other Mac can see the new build, so an interrupted upload leaves nothing half-published; run the command again.
+
+## Leaving something out
+
+A Package is whatever its latest Artifact holds. If you publish `strata` once with `STRATA.app` and the `strata` command and later with the command alone, the App is no longer part of the Package, and `panda upgrade` moves it to the Trash on every Mac. Pandabrew names what a Publish leaves out, also in `--dry-run`, and asks before it goes ahead. In a script it stops with `NEEDS_FORCE` until you pass `--force`.

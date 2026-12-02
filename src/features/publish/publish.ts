@@ -4,6 +4,8 @@ import path from 'node:path'
 import { PandaError } from '../../core/errors.ts'
 import { removeStaleWork, samePlace } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
+import { requireConsent } from '../../core/prompter.ts'
+import type { Prompter } from '../../core/prompter.ts'
 import type { Reporter } from '../../core/reporter.ts'
 import { createArchive } from '../artifact/archive.ts'
 import { inspectSources } from '../artifact/inspect.ts'
@@ -27,6 +29,8 @@ export type PublishContext = {
   registry: Registry
   receipts: ReceiptStore
   reporter: Reporter
+  /** `undefined` when nobody can answer a question; then `--force` is required instead. */
+  prompter: Prompter | undefined
   now: () => Date
 }
 
@@ -40,6 +44,8 @@ export type PublishOptions = {
   description?: string | undefined
   /** Only report what would be published. */
   dryRun: boolean
+  /** Publish without asking, even when an App or Bin of the Package is left out. */
+  force: boolean
 }
 
 /** What `panda publish` did or would do. */
@@ -52,6 +58,11 @@ export type PublishOutcome = ArtifactRef & {
   newPackage: boolean
   apps: string[]
   bins: string[]
+  /**
+   * Apps and Bins of the latest Artifact that this one leaves out. An upgrade removes them
+   * from every Mac, so a Publish names them and asks before it goes ahead.
+   */
+  dropped: { apps: string[]; bins: string[] }
   /** Size of the archive; for a dry run, the size of the files before compression. */
   bytes: number
   registry: string
@@ -107,6 +118,7 @@ export async function publishPackage(
     apps: sources.apps.map((app) => app.name),
     bins: sources.bins.map((bin) => bin.name),
     registry: registry.repo,
+    dropped: findDropped(latest, sources),
   }
 
   // The same files under the same Version are already the latest Artifact.
@@ -126,6 +138,7 @@ export async function publishPackage(
 
   const revision = nextRevision(manifest, version)
   const shown = formatVersion(version, revision)
+  await confirmDropped(context, name, shown, outcome.dropped, options)
   if (options.dryRun) {
     reporter.note(`Would publish ${name} ${shown} (${sources.arch}) to ${registry.repo}`)
     return {
@@ -189,6 +202,45 @@ export async function publishPackage(
   } finally {
     await rm(work, { recursive: true, force: true })
   }
+}
+
+/** Names the Apps and Bins of the latest Artifact that the new one leaves out. */
+function findDropped(latest: Artifact | undefined, sources: Sources): PublishOutcome['dropped'] {
+  return {
+    apps: (latest?.apps ?? []).filter(
+      (app) => !sources.apps.some((kept) => samePlace(kept.name, app)),
+    ),
+    bins: (latest?.bins ?? []).filter(
+      (bin) => !sources.bins.some((kept) => samePlace(kept.name, bin)),
+    ),
+  }
+}
+
+/**
+ * Says what a Publish leaves out of the Package and, unless it is a dry run, asks before going on.
+ *
+ * What the latest Artifact held and the new one does not disappears from every Mac on its
+ * next upgrade, so leaving it out has to be a decision, not an oversight.
+ *
+ * @throws PandaError `NEEDS_FORCE` when nobody can be asked, `CANCELLED` when the answer is no.
+ */
+async function confirmDropped(
+  context: PublishContext,
+  name: string,
+  shown: string,
+  dropped: PublishOutcome['dropped'],
+  options: PublishOptions,
+): Promise<void> {
+  const leftOut = [...dropped.apps, ...dropped.bins].join(', ')
+  if (leftOut === '') return
+  context.reporter.warn(
+    `${leftOut} is no longer part of ${name}: an upgrade removes it from every Mac`,
+  )
+  if (options.dryRun) return
+  await requireConsent(context.prompter, options.force, {
+    question: `Publish ${name} ${shown} without ${leftOut}?`,
+    refusal: `This Publish leaves ${leftOut} out of ${name}; an upgrade would remove it from every Mac.`,
+  })
 }
 
 /**
