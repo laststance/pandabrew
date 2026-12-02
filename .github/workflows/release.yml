@@ -80,7 +80,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # The version was already set in the commit, so release-it runs without an increment.
-        run: pnpm release-it --no-increment --verbose
+        # When the version is already on npm — the first publish of a package is
+        # manual, because a trusted publisher cannot be registered for a package
+        # that does not exist — the npm step is skipped and the rerun still tags
+        # the commit and creates the GitHub Release.
+        run: |
+          if npm view "pandabrew@${{ steps.version.outputs.version }}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "pandabrew@${{ steps.version.outputs.version }} is already on npm: publishing to npm is skipped"
+            pnpm release-it --no-increment --no-npm --verbose
+          else
+            pnpm release-it --no-increment --verbose
+          fi
 
   binaries:
     name: Standalone binaries
