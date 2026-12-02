@@ -249,7 +249,15 @@ export class GitHubClient {
       },
     )
     if (response.status === 409 || response.status === 422) {
-      throw new PandaError('CONFLICT', `${filePath} changed in ${repo} while it was being updated.`)
+      const message = await readMessage(response)
+      // 409: the SHA is stale. 422 naming the SHA: the file exists and none was sent. Anything else is a real refusal.
+      if (response.status === 409 || message.includes('sha')) {
+        throw new PandaError(
+          'CONFLICT',
+          `${filePath} changed in ${repo} while it was being updated.`,
+        )
+      }
+      throw new PandaError('GITHUB_ERROR', `GitHub refused to write ${filePath}: ${message}`)
     }
   }
 
@@ -331,10 +339,8 @@ export class GitHubClient {
         done(null, chunk)
       },
     })
-    // A failed read ends the request body with an error instead of hanging the upload.
-    const source = createReadStream(asset.file)
-    source.on('error', (error) => meter.destroy(error))
-    source.pipe(meter)
+    // pipeline closes the file when the request ends early, and ends the body with an error when the read fails.
+    pipeline(createReadStream(asset.file), meter).catch(() => {})
 
     const url = `${this.#uploadsUrl}/repos/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(asset.name)}`
     const response = await this.#send('POST', url, {

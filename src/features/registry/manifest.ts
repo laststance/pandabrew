@@ -13,6 +13,13 @@ const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 /** A Version: no `_` (it introduces the Revision), no `@`, nothing a git tag cannot hold. */
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/
 const MAX_NAME_LENGTH = 64
+/**
+ * The file name of an App: one path segment ending in `.app`, not hidden and not starting with a dash.
+ * A Manifest decides where files are written, so a name such as `../../Library/x.app` must never get through.
+ */
+export const APP_NAME_PATTERN = /^[^/.-][^/]*\.app$/i
+/** The file name of a Bin, which is also its command name: no path separator, no leading dot or dash. */
+export const BIN_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/
 
 const ArtifactSchema = z.object({
   version: z.string().regex(VERSION_PATTERN),
@@ -23,9 +30,9 @@ const ArtifactSchema = z.object({
   /** `sha256:<hex>` of the files inside the Artifact, independent of how they were archived. */
   digest: z.string(),
   /** File names of the Apps at the root of the archive, such as `Rnote.app`. */
-  apps: z.array(z.string()),
+  apps: z.array(z.string().regex(APP_NAME_PATTERN)),
   /** File names of the Bins at the root of the archive. */
-  bins: z.array(z.string()),
+  bins: z.array(z.string().regex(BIN_NAME_PATTERN)),
   /** Where the archive is stored: one asset of one GitHub Release of the Registry. */
   asset: z.object({
     id: z.number().int(),

@@ -68,8 +68,12 @@ jobs:
           fi
           echo "version=$current" >> "$GITHUB_OUTPUT"
 
-      - run: git config user.name "${{ github.actor }}"
-      - run: git config user.email "${{ github.actor }}@users.noreply.github.com"
+      - name: Set the author of the release tag
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          git config user.name "$ACTOR"
+          git config user.email "$ACTOR@users.noreply.github.com"
 
       # ⚠️ Do not set NODE_AUTH_TOKEN: OIDC handles the npm login.
       - name: Tag, publish to npm and create the GitHub Release

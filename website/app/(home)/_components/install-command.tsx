@@ -49,7 +49,10 @@ function CommandLine({ command, tone = 'ink' }: { command: string; tone?: 'ink' 
         className="shrink-0 rounded-full px-3 font-sans font-bold"
         onClick={() => {
           // The clipboard is unavailable on an insecure origin: then the text stays selectable by hand.
-          void navigator.clipboard?.writeText(command).then(() => setCopied(true))
+          navigator.clipboard?.writeText(command).then(
+            () => setCopied(true),
+            () => {},
+          )
         }}
       >
         {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}

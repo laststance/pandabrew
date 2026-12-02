@@ -317,3 +317,23 @@ test('refuses to publish without write access to the Registry and says why', asy
   expect(error.code).toBe('GITHUB_ERROR')
   expect(error.hint).toBe('The token may lack the "repo" scope, or write access to the Registry.')
 })
+
+test('reports a Manifest write that GitHub refuses for another reason than a conflict', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.github.failNext(
+    { method: 'PUT', path: /\/contents\/packages\/hello\.json$/ },
+    422,
+    'path contains a malformed path component',
+  )
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(error.message).toBe(
+    'GitHub refused to write packages/hello.json: path contains a malformed path component',
+  )
+})

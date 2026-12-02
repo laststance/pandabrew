@@ -2,13 +2,11 @@ import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
+import { APP_NAME_PATTERN, BIN_NAME_PATTERN } from '../registry/manifest.ts'
 import type { Arch } from '../registry/manifest.ts'
 import { readAppInfo } from './bundle.ts'
 import { digestTree } from './digest.ts'
 import { combineArchs, readMachOArchs } from './macho.ts'
-
-/** A file name `tar` and a shell can take literally: no leading dash, no path separator. */
-const BIN_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/
 
 /** An App found among the paths given to `panda publish`. */
 export type SourceApp = {
@@ -67,10 +65,10 @@ async function classifySource(input: string): Promise<ClassifiedSource> {
 
   // An App: a folder whose name ends in ".app".
   if (stats.isDirectory() && name.toLowerCase().endsWith('.app')) {
-    if (name.startsWith('-')) {
+    if (!APP_NAME_PATTERN.test(name)) {
       throw new PandaError(
         'INVALID_INPUT',
-        `"${name}" starts with a dash; rename the App to publish it.`,
+        `"${name}" starts with a dash or a dot; rename the App to publish it.`,
       )
     }
     const info = await readAppInfo(resolved)

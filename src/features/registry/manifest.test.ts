@@ -373,3 +373,33 @@ test('rejects a Manifest stored under the name of another Package', () => {
   expect(error.code).toBe('INVALID_MANIFEST')
   expect(error.message).toBe('The Manifest of rnote describes "strata".')
 })
+
+test('rejects a Manifest whose App name would be written outside the application folder', () => {
+  // Arrange
+  const text = JSON.stringify({
+    schemaVersion: 1,
+    name: 'rnote',
+    artifacts: [artifact({ apps: ['../../Library/LaunchAgents/evil.app'] })],
+  })
+
+  // Act
+  const error = pandaErrorOf(() => parseManifest(text, 'rnote'))
+
+  // Assert
+  expect(error.code).toBe('INVALID_MANIFEST')
+})
+
+test('rejects a Manifest whose Bin name is a hidden file', () => {
+  // Arrange
+  const text = JSON.stringify({
+    schemaVersion: 1,
+    name: 'rnote',
+    artifacts: [artifact({ bins: ['.zshrc'] })],
+  })
+
+  // Act
+  const error = pandaErrorOf(() => parseManifest(text, 'rnote'))
+
+  // Assert
+  expect(error.code).toBe('INVALID_MANIFEST')
+})
