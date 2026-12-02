@@ -944,3 +944,77 @@ test('asks again when an App was started while its upgrade was downloading', asy
   expect(outcome.upgraded.map((entry) => entry.status)).toEqual(['upgraded'])
   expect(await installedNote(world)).toBe('second\n')
 })
+
+test('keeps the upgraded App in place when the new Artifact renames it only by case', async () => {
+  // Arrange
+  const world = await createWorld()
+  const first = await makeApp(path.join(world.buildDir, 'first'), 'STRATA.app', {
+    version: '1.0.0',
+  })
+  await world.publish([first], { name: 'strata' })
+  await installPackage(world.installContext(), { name: 'strata' }, { force: false })
+  const second = await makeApp(path.join(world.buildDir, 'second'), 'Strata.app', {
+    version: '2.0.0',
+  })
+  await world.publish([second], { name: 'strata' })
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome.upgraded.map((entry) => entry.artifact)).toEqual(['2.0.0'])
+  expect(await readdir(world.paths.appDir)).toEqual(['Strata.app'])
+  // The old build went to the Trash; on this volume it answers to both spellings.
+  expect((await readdir(world.paths.trashDir ?? '')).length).toBe(1)
+})
+
+test('stops with a conflict when another Package owns an App whose name differs only by case', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(path.join(world.buildDir, 'a'), 'Hello.app')], {
+    name: 'alpha',
+  })
+  await installPackage(world.installContext(), { name: 'alpha' }, { force: false })
+  await world.publish([await makeApp(path.join(world.buildDir, 'b'), 'hello.app')], {
+    name: 'beta',
+  })
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext(), { name: 'beta' }, { force: true }),
+  )
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(await readdir(world.paths.appDir)).toEqual(['Hello.app'])
+})
+
+test('offers a build that was withdrawn and published again under the same Version', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Notes.app', { version: '1.2.0' })
+  await world.publish([app], { name: 'notes' })
+  await installPackage(world.installContext(), { name: 'notes' }, { force: false })
+  // Withdrawn the way the docs say: its Release and its Manifest are deleted. Then the fixed build is published.
+  world.repo.releases.length = 0
+  world.repo.tags.clear()
+  world.repo.files.delete('packages/notes.json')
+  await writeFile(path.join(app, 'Contents', 'Resources', 'fix.txt'), 'fixed\n')
+  await world.publish([app], { name: 'notes' })
+
+  // Act
+  const { outdated } = await findOutdated(world.installContext())
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(
+    outdated.map((entry) => [entry.name, entry.installed.artifact, entry.latest.artifact]),
+  ).toEqual([['notes', '1.2.0', '1.2.0']])
+  expect(outcome.upgraded.map((entry) => entry.name)).toEqual(['notes'])
+  expect(
+    await readFile(
+      path.join(world.paths.appDir, 'Notes.app', 'Contents', 'Resources', 'fix.txt'),
+      'utf8',
+    ),
+  ).toBe('fixed\n')
+})

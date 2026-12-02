@@ -54,10 +54,15 @@ export async function movePath(source: string, destination: string): Promise<voi
     // Another volume: copy, then remove the original.
     if (code === 'EXDEV') {
       const copied = await exec('/usr/bin/ditto', [source, destination])
-      if (copied.code !== 0) {
+      // ditto can exit with 0 after the volume ran out of space, so the copy itself is checked.
+      const complete = copied.code === 0 && (await holdsTheSame(source, destination))
+      if (!complete) {
+        // Leave nothing half-copied behind: the item stays whole where it was.
+        await rm(destination, { recursive: true, force: true })
         throw new PandaError(
           'SYSTEM_ERROR',
-          `Could not copy to ${destination}: ${copied.stderr.trim()}`,
+          `Could not copy to ${destination}: ${copied.stderr.trim() || 'the copy is incomplete'}`,
+          { hint: 'Check the free space on that volume.' },
         )
       }
       await rm(source, { recursive: true, force: true })
@@ -92,4 +97,55 @@ export async function removeStaleWork(tmpDir: string, now: Date): Promise<void> 
     if (stats === undefined || now.getTime() - stats.mtimeMs < STALE_WORK_MS) continue
     await rm(folder, { recursive: true, force: true })
   }
+}
+
+/**
+ * Tells whether two paths name the same place on a Mac.
+ *
+ * The default macOS volume ignores the case of letters and the Unicode form of a name:
+ * `STRATA.app` and `Strata.app` are one folder. Whoever decides that two paths differ by
+ * comparing strings would take a renamed App for a second one, and remove it.
+ *
+ * @param first - One path.
+ * @param second - The other path.
+ *
+ * @example
+ * ```ts
+ * samePlace('/Applications/STRATA.app', '/Applications/Strata.app') // => true
+ * ```
+ */
+export function samePlace(first: string, second: string): boolean {
+  return first.normalize('NFC').toLowerCase() === second.normalize('NFC').toLowerCase()
+}
+
+/**
+ * Tells whether two file trees hold the same entries: the same paths, kinds, file sizes and link targets.
+ *
+ * {@link movePath} asks this after copying to another volume, before it removes the original.
+ *
+ * @param first - One tree.
+ * @param second - The other tree.
+ */
+async function holdsTheSame(first: string, second: string): Promise<boolean> {
+  const [one, other] = await Promise.all([listTree(first), listTree(second)])
+  return one.length === other.length && one.every((entry, index) => entry === other[index])
+}
+
+/** Lists every entry below a path as `kind name detail`, in a stable order. */
+async function listTree(root: string): Promise<string[]> {
+  const entries: string[] = []
+  const walk = async (file: string, name: string): Promise<void> => {
+    const stats = await lstat(file)
+    if (stats.isSymbolicLink()) {
+      entries.push(`link ${name} ${await readlink(file)}`)
+    } else if (stats.isDirectory()) {
+      entries.push(`folder ${name}`)
+      for (const child of await readdir(file))
+        await walk(path.join(file, child), `${name}/${child}`)
+    } else {
+      entries.push(`file ${name} ${stats.size}`)
+    }
+  }
+  await walk(root, '.')
+  return entries.sort((a, b) => a.localeCompare(b))
 }

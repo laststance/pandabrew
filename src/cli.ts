@@ -27,6 +27,11 @@ export function createCli(): PandaCli {
     description:
       'Install the apps and tools you build yourself, from your own private GitHub repository.',
     version: VERSION,
+    // The npm package is `pandabrew`, not `panda`. Without this, the commands incur writes for
+    // agents (`panda mcp add`, the hint to update skills) would run `npx panda`: someone else's package.
+    package: 'pandabrew',
+    // A standalone binary is not an npm package at all: agents start this very file.
+    ...(Binary.target === undefined ? {} : { mcp: { command: `'${process.execPath}' --mcp` } }),
     outputPolicy: 'agent-only',
     // A standalone binary updates itself from GitHub Releases; an npm install is updated by its package manager.
     update: Binary.github({ repository: 'laststance/pandabrew' }),

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises'
 import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
-import { isLinkTo, movePath, pathExists, removeStaleWork } from '../../core/fs.ts'
+import { isLinkTo, movePath, pathExists, removeStaleWork, samePlace } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
 import { requireConsent } from '../../core/prompter.ts'
 import type { Prompter } from '../../core/prompter.ts'
@@ -462,7 +462,7 @@ async function askBeforePlacing(
 
   for (const app of placement.apps) {
     const owns = (candidate: Receipt): boolean =>
-      candidate.apps.some((owned) => owned.path === app.path)
+      candidate.apps.some((owned) => samePlace(owned.path, app.path))
     const exists = await claim(app.path, owns, receipt !== undefined && owns(receipt))
     if (exists && (await context.system.runningPids(app.path)).length > 0) {
       await requireConsent(context.prompter, options.force, quitQuestion(app.name))
@@ -472,7 +472,7 @@ async function askBeforePlacing(
   for (const bin of placement.bins) {
     await claim(
       bin.path,
-      (candidate) => candidate.bins.some((owned) => owned.path === bin.path),
+      (candidate) => candidate.bins.some((owned) => samePlace(owned.path, bin.path)),
       await isOwnLink(receipt, bin.path),
     )
   }
@@ -610,11 +610,11 @@ async function removeLeftovers(
   placement: Placement,
 ): Promise<void> {
   for (const old of previous.apps) {
-    const kept = placement.apps.some((app) => app.path === old.path)
+    const kept = placement.apps.some((app) => samePlace(app.path, old.path))
     if (!kept && (await pathExists(old.path))) await context.system.trash(old.path)
   }
   for (const old of previous.bins) {
-    const kept = placement.bins.some((bin) => bin.path === old.path)
+    const kept = placement.bins.some((bin) => samePlace(bin.path, old.path))
     if (!kept && (await isLinkTo(old.path, old.target))) await rm(old.path, { force: true })
   }
   const previousShown = formatVersion(previous.version, previous.revision)
@@ -642,7 +642,12 @@ function replaceQuestion(target: string): { question: string; refusal: string } 
 }
 
 function isSameArtifact(receipt: Receipt, artifact: Artifact): boolean {
-  return receipt.version === artifact.version && receipt.revision === artifact.revision
+  // The digest too: a build that was withdrawn and published again takes the same Version and Revision.
+  return (
+    receipt.version === artifact.version &&
+    receipt.revision === artifact.revision &&
+    receipt.digest === artifact.digest
+  )
 }
 
 /** Tells whether everything a Receipt names is still where it was put. */
@@ -667,7 +672,7 @@ async function isIntact(receipt: Receipt): Promise<boolean> {
  * @param binPath - The path of the link in the Bin folder.
  */
 async function isOwnLink(receipt: Receipt | undefined, binPath: string): Promise<boolean> {
-  const recorded = receipt?.bins.find((installed) => installed.path === binPath)
+  const recorded = receipt?.bins.find((installed) => samePlace(installed.path, binPath))
   return recorded !== undefined && (await isLinkTo(binPath, recorded.target))
 }
 

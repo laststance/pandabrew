@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
-import { removeStaleWork } from '../../core/fs.ts'
+import { removeStaleWork, samePlace } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
 import type { Reporter } from '../../core/reporter.ts'
 import { createArchive } from '../artifact/archive.ts'
@@ -220,7 +220,7 @@ async function recordIfInPlace(
   // An App that belongs to another Package stays that Package's.
   const others = (await context.receipts.list()).filter((other) => other.name !== name)
   const taken = others.some((other) =>
-    other.apps.some((owned) => apps.some((app) => app.path === owned.path)),
+    other.apps.some((owned) => apps.some((app) => samePlace(app.path, owned.path))),
   )
   if (taken) return false
   // What this Package had installed besides these Apps must not drop out of the Receipt.
@@ -228,7 +228,7 @@ async function recordIfInPlace(
   const forgotten =
     current !== undefined &&
     (current.bins.length > 0 ||
-      current.apps.some((owned) => !apps.some((app) => app.path === owned.path)))
+      current.apps.some((owned) => !apps.some((app) => samePlace(app.path, owned.path))))
   if (forgotten) return false
 
   await context.receipts.write({

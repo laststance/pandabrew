@@ -6,7 +6,7 @@ import { expect, test } from 'vite-plus/test'
 import { exec } from '../src/core/exec.ts'
 import { pathExists } from '../src/core/fs.ts'
 import { panda } from './support/cli.ts'
-import { machOHeader, makeApp, makeBin } from './support/fixtures.ts'
+import { machOHeader, makeApp, makeBin, tempDir } from './support/fixtures.ts'
 import { REGISTRY, createWorld } from './support/world.ts'
 import type { World } from './support/world.ts'
 
@@ -415,4 +415,27 @@ test('says in search that the only Artifact of a Package does not run on this Ma
     packages: [{ name: 'hello', latest: { artifact: '0.2.0', arch: other, runsHere: false } }],
   })
   expect(table.stdout).toContain(`hello  0.2.0 (${other} only)`)
+})
+
+test('registers an MCP server command that starts Pandabrew, never the npm package named panda', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+  const tools = await tempDir('tools')
+  const calls = path.join(tools, 'npx-calls.txt')
+  // A recording npx: the real one would write to the agents installed on this Mac.
+  await writeFile(path.join(tools, 'npx'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\n`, {
+    mode: 0o755,
+  })
+
+  // Act
+  await panda(world, ['mcp', 'add'], {
+    env: { HOME: await tempDir('home'), PATH: `${tools}:/usr/bin:/bin` },
+  })
+
+  // Assert
+  const registered = await readFile(calls, 'utf8')
+  // The npm package by its real name, or the standalone binary by its path.
+  expect(registered).toMatch(/npx pandabrew(@[\d.]+)? --mcp|panda-darwin-(arm64|x64)' --mcp/)
+  expect(registered).not.toContain('npx panda ')
 })
