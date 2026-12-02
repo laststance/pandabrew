@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readlink, rename, rm, symlink } from 'node:fs/promises'
 import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
@@ -504,7 +504,7 @@ async function askBeforePlacing(
     await claim(
       bin.path,
       (candidate) => candidate.bins.some((owned) => samePlace(owned.path, bin.path)),
-      await isOwnLink(receipt, bin.path),
+      await isOwnLink(receipt, bin.path, path.join(context.paths.packagesDir, name)),
     )
   }
   return mayQuit
@@ -624,7 +624,11 @@ async function placeBin(
   await movePath(stagedBin, bin.target)
   await mkdir(context.paths.binDir, { recursive: true })
   // A file that is not our link was agreed to be replaced: keep it recoverable.
-  const ours = await isOwnLink(receipt, bin.path)
+  const ours = await isOwnLink(
+    receipt,
+    bin.path,
+    path.dirname(path.dirname(path.dirname(bin.target))),
+  )
   if (!ours && (await pathExists(bin.path))) await context.system.trash(bin.path)
   // Create the link beside its final place and rename it: the command never disappears.
   const temporary = `${bin.path}.pandabrew-${process.pid}`
@@ -701,10 +705,20 @@ async function isIntact(receipt: Receipt): Promise<boolean> {
  *
  * @param receipt - The Receipt of the Package being installed, if it has one.
  * @param binPath - The path of the link in the Bin folder.
+ * @param packageDir - The folder that holds the files of this Package's Bins.
  */
-async function isOwnLink(receipt: Receipt | undefined, binPath: string): Promise<boolean> {
+async function isOwnLink(
+  receipt: Receipt | undefined,
+  binPath: string,
+  packageDir: string,
+): Promise<boolean> {
   const recorded = receipt?.bins.find((installed) => samePlace(installed.path, binPath))
-  return recorded !== undefined && (await isLinkTo(binPath, recorded.target))
+  if (recorded === undefined) return false
+  if (await isLinkTo(binPath, recorded.target)) return true
+  // An upgrade that stopped half way has already pointed the link at the new Artifact.
+  // Only Pandabrew writes into the folder of a Package, so such a link is still its own.
+  const target = await readlink(binPath).catch(() => undefined)
+  return target !== undefined && target.startsWith(`${packageDir}${path.sep}`)
 }
 
 function quitQuestion(appName: string): { question: string; refusal: string } {
