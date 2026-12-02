@@ -6,8 +6,8 @@
     {
       "finding": "env.kv",
       "paths": ["pnpm-lock.yaml"],
-      "pattern": "@inquirer/password",
-      "reason": "the name of an npm package (a dependency of release-it) in the lockfile; no secret value"
+      "pattern": "[0-9]+\\.[0-9]+\\.[0-9]+\\(@types/node@[0-9.]+\\)",
+      "reason": "the resolved version of the npm package @inquirer/password (a dependency of release-it) in the lockfile, such as 5.3.1(@types/node@24.19.2); the key is a package name and the value holds no secret"
     }
   ]
 }
