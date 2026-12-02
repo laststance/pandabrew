@@ -31,7 +31,7 @@ export function createCli(): PandaCli {
     // agents (`panda mcp add`, the hint to update skills) would run `npx panda`: someone else's package.
     package: 'pandabrew',
     // A standalone binary is not an npm package at all: agents start this very file.
-    ...(Binary.target === undefined ? {} : { mcp: { command: `'${process.execPath}' --mcp` } }),
+    ...(Binary.target === undefined ? {} : { mcp: { command: standaloneMcpCommand() } }),
     outputPolicy: 'agent-only',
     // A standalone binary updates itself from GitHub Releases; an npm install is updated by its package manager.
     update: Binary.github({ repository: 'laststance/pandabrew' }),
@@ -50,4 +50,18 @@ export function createCli(): PandaCli {
   registerInspectCommands(cli)
   registerDoctorCommand(cli)
   return cli
+}
+
+/**
+ * Builds the command an agent runs to start the standalone binary as an MCP server.
+ *
+ * The command passes through `add-mcp`, which reads no quotes: it splits on spaces, and
+ * takes a string that starts with `/` as one command without arguments. So the path is
+ * neither quoted nor first: `env` starts it. A path that holds a space cannot be written
+ * that way; then the bare `panda` is registered, which install.sh puts on `PATH`.
+ *
+ * @returns Such as `env /Users/you/.local/bin/panda --mcp`.
+ */
+function standaloneMcpCommand(): string {
+  return process.execPath.includes(' ') ? 'panda --mcp' : `env ${process.execPath} --mcp`
 }

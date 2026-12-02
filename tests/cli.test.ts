@@ -436,6 +436,14 @@ test('registers an MCP server command that starts Pandabrew, never the npm packa
   // Assert
   const registered = await readFile(calls, 'utf8')
   // The npm package by its real name, or the standalone binary by its path.
-  expect(registered).toMatch(/npx pandabrew(@[\d.]+)? --mcp|panda-darwin-(arm64|x64)' --mcp/)
+  expect(registered).toMatch(/npx pandabrew(@[\d.]+)? --mcp|env \S+panda-darwin-(arm64|x64) --mcp/)
   expect(registered).not.toContain('npx panda ')
+  // add-mcp reads no quotes: it splits the command on spaces, unless it starts with "/".
+  const target = registered
+    .trim()
+    .replace(/^add-mcp /, '')
+    .replace(/ --name panda.*$/, '')
+  const [command = '', ...args] = target.startsWith('/') ? [target] : target.split(' ')
+  expect(command).not.toMatch(/['"]/)
+  expect(args.at(-1)).toBe('--mcp')
 })
