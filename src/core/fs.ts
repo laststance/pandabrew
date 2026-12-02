@@ -91,11 +91,14 @@ export async function movePath(source: string, destination: string): Promise<voi
 export async function removeStaleWork(tmpDir: string, now: Date): Promise<void> {
   const entries = await readdir(tmpDir).catch(() => [])
   for (const entry of entries) {
+    // Only what an Install or a Publish made: the folder may hold other things of the user's.
+    if (!entry.startsWith('install-') && !entry.startsWith('publish-')) continue
     const folder = path.join(tmpDir, entry)
     const stats = await lstat(folder).catch(() => undefined)
     // Gone already, or young enough to be in use.
     if (stats === undefined || now.getTime() - stats.mtimeMs < STALE_WORK_MS) continue
-    await rm(folder, { recursive: true, force: true })
+    // Best effort: a folder that cannot be removed must not stop the command that found it.
+    await rm(folder, { recursive: true, force: true }).catch(() => {})
   }
 }
 
@@ -147,5 +150,6 @@ async function listTree(root: string): Promise<string[]> {
     }
   }
   await walk(root, '.')
-  return entries.sort((a, b) => a.localeCompare(b))
+  // HFS+ gives names back decomposed: compare them in one form.
+  return entries.map((entry) => entry.normalize('NFC')).sort((a, b) => a.localeCompare(b))
 }
