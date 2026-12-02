@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, readdir, readlink, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { expect, onTestFinished, test } from 'vite-plus/test'
+import { expect, test } from 'vite-plus/test'
 
 import { PandaError } from '../src/core/errors.ts'
 import { exec } from '../src/core/exec.ts'
@@ -936,7 +936,6 @@ test('installs although a work folder left behind cannot be removed, and leaves 
   await writeFile(path.join(locked, 'Info.plist'), 'x')
   // Nothing can be unlinked inside a folder without its write bit, so the sweep cannot remove it.
   await chmod(locked, 0o555)
-  onTestFinished(() => chmod(locked, 0o755))
   const notes = path.join(world.paths.tmpDir, 'my-notes')
   await mkdir(notes)
   const old = new Date('2026-11-29T03:00:00Z')
@@ -945,6 +944,9 @@ test('installs although a work folder left behind cannot be removed, and leaves 
 
   // Act
   const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  // The sweep already ran: restore the write bit now so the cleanup can remove the folder,
+  // whatever order the hooks run in.
+  await chmod(locked, 0o755)
 
   // Assert
   expect(outcome.status).toBe('installed')
