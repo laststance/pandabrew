@@ -1,7 +1,7 @@
-import { mkdir, readFile, readdir, readlink, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, readlink, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
-import { expect, test } from 'vite-plus/test'
+import { expect, onTestFinished, test } from 'vite-plus/test'
 
 import { PandaError } from '../src/core/errors.ts'
 import { exec } from '../src/core/exec.ts'
@@ -452,6 +452,29 @@ test('refuses to quit a running App when nobody can be asked, and leaves it as i
   expect(await installedNote(world)).toBe('first\n')
 })
 
+test('upgrades again without a question after an upgrade that stopped between two Bins', async () => {
+  // Arrange
+  const world = await createWorld()
+  const first = await makeBin(world.buildDir, 'aaa', '#!/bin/sh\necho a1\n')
+  const second = await makeBin(world.buildDir, 'bbb')
+  await world.publish([first, second], { name: 'tools', version: '0.1.0' })
+  await installPackage(world.installContext(), { name: 'tools' }, { force: false })
+  await writeFile(first, '#!/bin/sh\necho a2\n')
+  await world.publish([first, second], { name: 'tools', version: '0.2.0' })
+  // A folder where the file of the second Bin goes stops the upgrade after the first link was switched.
+  const blocker = path.join(world.paths.packagesDir, 'tools', '0.2.0', 'bin', 'bbb')
+  await mkdir(blocker, { recursive: true })
+  await upgradePackages(world.installContext(), [], { force: false }).catch(() => undefined)
+  await rm(blocker, { recursive: true })
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome.failed).toEqual([])
+  expect(outcome.upgraded.map((entry) => entry.artifact)).toEqual(['0.2.0'])
+})
+
 test('reports a Package that already has the latest Artifact as current', async () => {
   // Arrange
   const world = await createWorld()
@@ -788,6 +811,38 @@ test('opens an App again that finished quitting only after the upgrade had given
   expect(world.system.launched).toEqual([installed])
 })
 
+test('puts the current App back when the new one cannot be put in place', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  // The unpacked App disappears just before it is moved: the step after the current App was set aside fails.
+  let calls = 0
+  world.system.runningPids = async () => {
+    calls += 1
+    if (calls === 2) {
+      const [work] = await readdir(world.paths.tmpDir)
+      await rm(path.join(world.paths.tmpDir, work ?? '', 'staged', 'Hello.app'), {
+        recursive: true,
+      })
+    }
+    return []
+  }
+
+  // Act
+  const failure: unknown = await upgradePackages(world.installContext(), [], { force: false }).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+
+  // Assert
+  expect(failure).toBeInstanceOf(Error)
+  expect(await installedNote(world)).toBe('first\n')
+  expect(await readdir(world.paths.replacedDir)).toEqual([])
+  expect((await world.receipts.read('hello'))?.version).toBe('1.0.0')
+})
+
 test('keeps the replaced App when the Trash refuses it, and still records the Install', async () => {
   // Arrange
   const world = await createWorld()
@@ -870,6 +925,31 @@ test('installs again when the file of an installed Bin was deleted by hand', asy
   expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe(
     'hello from the bin\n',
   )
+})
+
+test('installs although a work folder left behind cannot be removed, and leaves alone what is not its own', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  const locked = path.join(world.paths.tmpDir, 'install-abandoned', 'staged', 'Other.app')
+  await mkdir(locked, { recursive: true })
+  await writeFile(path.join(locked, 'Info.plist'), 'x')
+  // Nothing can be unlinked inside a folder without its write bit, so the sweep cannot remove it.
+  await chmod(locked, 0o555)
+  onTestFinished(() => chmod(locked, 0o755))
+  const notes = path.join(world.paths.tmpDir, 'my-notes')
+  await mkdir(notes)
+  const old = new Date('2026-11-29T03:00:00Z')
+  await utimes(path.join(world.paths.tmpDir, 'install-abandoned'), old, old)
+  await utimes(notes, old, old)
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  expect(outcome.status).toBe('installed')
+  // The locked work folder was swept as far as possible but not away; the foreign folder was not even tried.
+  expect((await readdir(world.paths.tmpDir)).sort()).toEqual(['install-abandoned', 'my-notes'])
 })
 
 test('removes the work folder an interrupted Install left behind, but not one that may be in use', async () => {

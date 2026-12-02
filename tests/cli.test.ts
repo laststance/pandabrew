@@ -516,3 +516,27 @@ test('passes the App folder check of doctor when the folder is not there yet but
   expect(checks.find((check) => check.name === 'App folder')?.status).toBe('ok')
   expect(result.code).toBe(0)
 })
+
+test('warns only about kept Apps among the replaced, and clears a holder the user emptied', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const holder = path.join(world.paths.replacedDir, 'app-kept')
+  await mkdir(path.join(holder, 'Hello.app'), { recursive: true })
+  await writeFile(path.join(holder, '.DS_Store'), 'noise\n')
+  const emptied = path.join(world.paths.replacedDir, 'app-empty')
+  await mkdir(emptied, { recursive: true })
+  await writeFile(path.join(emptied, '.DS_Store'), 'noise\n')
+
+  // Act
+  const result = await panda(world, ['doctor', '--json'])
+
+  // Assert
+  const checks = (result.json() as { checks: { name: string; status: string; detail: string }[] })
+    .checks
+  const replaced = checks.find((check) => check.name === 'Replaced Apps')
+  expect(replaced?.status).toBe('warn')
+  expect(replaced?.detail).toContain('Hello.app')
+  expect(replaced?.detail).not.toContain('.DS_Store')
+  expect(await pathExists(emptied)).toBe(false)
+  expect(await pathExists(holder)).toBe(true)
+})

@@ -22,7 +22,8 @@ async function withSmallVolume<T>(
   const image = path.join(dir, 'small.dmg')
   const volume = path.join(dir, 'mounted')
   await mkdir(volume)
-  await exec('/usr/bin/hdiutil', [
+  // Every exit code is checked: a volume that never mounted would let a move pass as a plain rename.
+  const created = await exec('/usr/bin/hdiutil', [
     'create',
     '-size',
     `${megabytes}m`,
@@ -32,11 +33,21 @@ async function withSmallVolume<T>(
     'small',
     image,
   ])
-  await exec('/usr/bin/hdiutil', ['attach', '-nobrowse', '-mountpoint', volume, image])
+  if (created.code !== 0) throw new Error(`hdiutil create failed: ${created.stderr.trim()}`)
+  const attached = await exec('/usr/bin/hdiutil', [
+    'attach',
+    '-nobrowse',
+    '-mountpoint',
+    volume,
+    image,
+  ])
+  if (attached.code !== 0) throw new Error(`hdiutil attach failed: ${attached.stderr.trim()}`)
   try {
     return await body(volume)
   } finally {
-    await exec('/usr/bin/hdiutil', ['detach', '-force', volume])
+    // `hdiutil detach` is deprecated; a volume left mounted would leak into later tests.
+    const ejected = await exec('/usr/sbin/diskutil', ['eject', volume])
+    if (ejected.code !== 0) throw new Error(`diskutil eject failed: ${ejected.stderr.trim()}`)
   }
 }
 
@@ -52,6 +63,24 @@ test('moves an App to another volume with every file', async () => {
 
   // Assert
   expect(moved.sort((a, b) => a.localeCompare(b))).toEqual(['Info.plist', 'MacOS', 'Resources'])
+  expect(await pathExists(app)).toBe(false)
+})
+
+test('moves an App to an HFS+ volume when one of its files has a precomposed name', async () => {
+  // Arrange
+  const app = await makeApp(await tempDir('source'), 'Hello.app')
+  // Precomposed kana, as a keyboard types them; HFS+ gives the name back decomposed.
+  const name = 'パンダ.txt'
+  await writeFile(path.join(app, 'Contents', 'Resources', name), 'panda\n')
+
+  // Act
+  const moved = await withSmallVolume(12, async (volume) => {
+    await movePath(app, path.join(volume, 'Hello.app'))
+    return readdir(path.join(volume, 'Hello.app', 'Contents', 'Resources'))
+  })
+
+  // Assert
+  expect(moved.map((entry) => entry.normalize('NFC')).sort()).toEqual(['note.txt', name])
   expect(await pathExists(app)).toBe(false)
 })
 

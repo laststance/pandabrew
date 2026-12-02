@@ -19,8 +19,9 @@ import {
   derivePackageName,
   formatVersion,
   nextRevision,
+  selectArtifact,
 } from '../registry/manifest.ts'
-import type { Arch, Artifact, ArtifactRef } from '../registry/manifest.ts'
+import type { Arch, Artifact, ArtifactRef, HostArch, Manifest } from '../registry/manifest.ts'
 import type { Registry } from '../registry/registry.ts'
 
 /** Everything a Publish needs from the outside. */
@@ -111,6 +112,12 @@ export async function publishPackage(
   }
   assertVersion(version)
 
+  // What the Macs this build runs on have now: the Artifact an Install on each of them picks.
+  // Anything the new Artifact leaves out disappears from those Macs only, so the comparison
+  // is per architecture, not with whatever was published last for any architecture.
+  const hosts: HostArch[] = sources.arch === 'universal' ? ['arm64', 'x64'] : [sources.arch]
+  const perHost = hosts.map((host) => currentArtifact(manifest, host))
+
   const outcome = {
     name,
     arch: sources.arch,
@@ -118,20 +125,26 @@ export async function publishPackage(
     apps: sources.apps.map((app) => app.name),
     bins: sources.bins.map((bin) => bin.name),
     registry: registry.repo,
-    dropped: findDropped(latest, sources),
+    dropped: findDropped(perHost, sources),
   }
 
-  // The same files under the same Version are already the latest Artifact.
-  if (latest !== undefined && latest.digest === sources.digest && latest.version === version) {
-    const recorded = options.dryRun ? false : await recordIfInPlace(context, name, latest, sources)
+  // The same files under the same Version are already what every Mac this build runs on has.
+  const current = perHost[0]
+  if (
+    current !== undefined &&
+    perHost.every(
+      (held) => held !== undefined && held.digest === sources.digest && held.version === version,
+    )
+  ) {
+    const recorded = options.dryRun ? false : await recordIfInPlace(context, name, current, sources)
     reporter.note(
-      `${name} ${formatVersion(version, latest.revision)} is already the latest Artifact; nothing to publish`,
+      `${name} ${formatVersion(version, current.revision)} is already the latest Artifact; nothing to publish`,
     )
     return {
       ...outcome,
-      ...artifactRef(version, latest.revision),
+      ...artifactRef(version, current.revision),
       status: 'unchanged',
-      bytes: latest.asset.size,
+      bytes: current.asset.size,
       recordedAsInstalled: recorded,
     }
   }
@@ -204,13 +217,28 @@ export async function publishPackage(
   }
 }
 
-/** Names the Apps and Bins of the latest Artifact that the new one leaves out. */
-function findDropped(latest: Artifact | undefined, sources: Sources): PublishOutcome['dropped'] {
+/** The Artifact an Install on such a Mac would get now; `undefined` when none runs on it yet. */
+function currentArtifact(manifest: Manifest | undefined, host: HostArch): Artifact | undefined {
+  if (manifest === undefined) return undefined
+  try {
+    return selectArtifact(manifest, {}, host)
+  } catch {
+    // Nothing published yet that runs on this architecture.
+    return undefined
+  }
+}
+
+/** Names what the Macs this build runs on have and the new Artifact leaves out. */
+function findDropped(
+  perHost: (Artifact | undefined)[],
+  sources: Sources,
+): PublishOutcome['dropped'] {
+  const held = perHost.filter((current) => current !== undefined)
   return {
-    apps: (latest?.apps ?? []).filter(
+    apps: [...new Set(held.flatMap((current) => current.apps))].filter(
       (app) => !sources.apps.some((kept) => samePlace(kept.name, app)),
     ),
-    bins: (latest?.bins ?? []).filter(
+    bins: [...new Set(held.flatMap((current) => current.bins))].filter(
       (bin) => !sources.bins.some((kept) => samePlace(kept.name, bin)),
     ),
   }

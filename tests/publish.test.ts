@@ -4,9 +4,10 @@ import path from 'node:path'
 import { expect, test } from 'vite-plus/test'
 
 import { installPackage } from '../src/features/install/install.ts'
+import { publishPackage } from '../src/features/publish/publish.ts'
 import { pandaErrorOf } from './support/errors.ts'
 import { machOHeader, makeApp, makeBin } from './support/fixtures.ts'
-import { REGISTRY, createWorld } from './support/world.ts'
+import { REGISTRY, createWorld, fakePrompter } from './support/world.ts'
 
 test('publishes an App as the first Artifact of a new Package', async () => {
   // Arrange
@@ -505,4 +506,83 @@ test('does not publish a Package without an App it had when nobody can be asked,
     ['STRATA.app'],
     [],
   ])
+})
+
+test('publishes nothing when the user answers no to leaving an App out of the Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'STRATA.app', { version: '0.1.0' })
+  const bin = await makeBin(world.buildDir, 'strata')
+  await world.publish([app, bin], { name: 'strata' })
+  const prompter = fakePrompter(false)
+
+  // Act
+  const error = await pandaErrorOf(
+    publishPackage({ ...world.publishContext(), prompter }, [bin], {
+      dryRun: false,
+      force: false,
+    }),
+  )
+
+  // Assert
+  expect(error.code).toBe('CANCELLED')
+  expect(prompter.asked).toEqual(['Publish strata 0.1.0_1 without STRATA.app?'])
+  expect(world.manifest('strata')?.artifacts).toHaveLength(1)
+})
+
+test('publishes without the App when the user answers yes to leaving it out', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'STRATA.app', { version: '0.1.0' })
+  const bin = await makeBin(world.buildDir, 'strata')
+  await world.publish([app, bin], { name: 'strata' })
+  const prompter = fakePrompter(true)
+
+  // Act
+  const outcome = await publishPackage({ ...world.publishContext(), prompter }, [bin], {
+    dryRun: false,
+    force: false,
+  })
+
+  // Assert
+  expect(outcome.status).toBe('published')
+  expect(prompter.asked).toEqual(['Publish strata 0.1.0_1 without STRATA.app?'])
+  expect(world.manifest('strata')?.artifacts.map((artifact) => artifact.apps)).toEqual([
+    ['STRATA.app'],
+    [],
+  ])
+})
+
+test('asks before a Publish leaves out an App that Macs of its architecture have, when a build for the other architecture was published last', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Strata.app', { content: machOHeader(['arm64']) })
+  const arm = await makeBin(path.join(world.buildDir, 'arm64'), 'strata', machOHeader(['arm64']))
+  await world.publish([app, arm], { name: 'strata' })
+  // The Intel build never had the App.
+  const intel = await makeBin(path.join(world.buildDir, 'x64'), 'strata', machOHeader(['x64']))
+  await world.publish([intel], { name: 'strata', version: '1.0.0', force: true })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([arm], { name: 'strata', version: '1.1.0' }))
+
+  // Assert
+  expect(error.code).toBe('NEEDS_FORCE')
+  expect(world.manifest('strata')?.artifacts).toHaveLength(2)
+})
+
+test('does not ask an Intel Publish about an App that only Apple silicon Macs ever had', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Strata.app', { content: machOHeader(['arm64']) })
+  const arm = await makeBin(path.join(world.buildDir, 'arm64'), 'strata', machOHeader(['arm64']))
+  await world.publish([app, arm], { name: 'strata' })
+
+  // Act
+  const intel = await makeBin(path.join(world.buildDir, 'x64'), 'strata', machOHeader(['x64']))
+  const outcome = await world.publish([intel], { name: 'strata', version: '1.0.0' })
+
+  // Assert
+  expect(outcome.status).toBe('published')
+  expect(outcome.dropped).toEqual({ apps: [], bins: [] })
 })

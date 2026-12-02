@@ -1,4 +1,4 @@
-import { access, constants, readdir } from 'node:fs/promises'
+import { access, constants, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { readConfig } from '../core/config.ts'
@@ -187,7 +187,18 @@ async function checkReplaced(runtime: Runtime): Promise<Check> {
   const { replacedDir } = runtime.paths
   const kept: string[] = []
   for (const holder of await readdir(replacedDir).catch(() => [])) {
-    for (const entry of await readdir(`${replacedDir}/${holder}`).catch(() => [])) kept.push(entry)
+    const holderPath = path.join(replacedDir, holder)
+    // Not a folder (or gone already): the user's own file, left alone.
+    const entries = await readdir(holderPath).catch(() => undefined)
+    if (entries === undefined) continue
+    const apps = entries.filter((entry) => entry.endsWith('.app'))
+    if (apps.length === 0) {
+      // The user moved or deleted what was kept: a holder with nothing but noise goes away.
+      if (entries.every((entry) => entry === '.DS_Store'))
+        await rm(holderPath, { recursive: true, force: true }).catch(() => {})
+      continue
+    }
+    kept.push(...apps)
   }
   return kept.length === 0
     ? { name: 'Replaced Apps', status: 'ok', detail: 'none kept' }
