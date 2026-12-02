@@ -60,7 +60,7 @@ The exit code is 1. The codes are listed under [Commands](/docs/commands#errors)
 
 ## Questions need --force
 
-An agent cannot answer "Replace it?". Where a person would be asked, the command stops with `NEEDS_FORCE`. Pass `--force` only when the user has agreed to what it does: replace a file Pandabrew did not install, or quit a running app.
+An agent cannot answer "Replace it?". Where a person would be asked, the command stops with `NEEDS_FORCE`; `panda upgrade` still upgrades the other Packages, lists this one under `failed` and exits with 1. Pass `--force` only when the user has agreed to what it does: replace a file Pandabrew did not install, or quit a running app. `--force` also ends an app that does not quit, which can lose unsaved work; quitting the app first and running the command again is the safe way.
 
 ## Discovering the commands
 

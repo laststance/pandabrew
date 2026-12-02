@@ -57,10 +57,10 @@ const ManifestSchema = z.looseObject({
   artifacts: z.array(ArtifactSchema).min(1),
 })
 
-/** One published archive of a Package, as recorded in its Manifest. */
 /** The keys of a Manifest that this version writes itself. */
 const KNOWN_MANIFEST_KEYS = new Set(['schemaVersion', 'name', 'description', 'artifacts'])
 
+/** One published archive of a Package, as recorded in its Manifest. */
 export type Artifact = z.infer<typeof ArtifactSchema>
 /** The file in a Registry that describes one Package (`packages/<name>.json`). */
 export type Manifest = z.infer<typeof ManifestSchema>

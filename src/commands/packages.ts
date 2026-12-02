@@ -9,7 +9,9 @@ import type { PandaCli } from './runtime.ts'
 const force = z
   .boolean()
   .optional()
-  .describe('Do not ask: replace files Pandabrew did not install, quit running Apps, reinstall')
+  .describe(
+    'Do not ask: replace files Pandabrew did not install, quit running Apps (ending one that stays open), reinstall',
+  )
 
 /**
  * Adds `panda install`, `upgrade` and `uninstall`.
@@ -83,7 +85,10 @@ export function registerPackageCommands(cli: PandaCli): void {
     destructive: true,
     args: z.object({ packages: z.array(z.string()).min(1).describe('Package names') }),
     options: z.object({
-      force: z.boolean().optional().describe('Quit running Apps without asking'),
+      force: z
+        .boolean()
+        .optional()
+        .describe('Quit running Apps without asking, ending one that stays open'),
     }),
     alias: { force: 'f' },
     run: (c) =>

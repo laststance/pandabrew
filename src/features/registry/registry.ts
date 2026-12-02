@@ -49,7 +49,7 @@ export type ManifestProblem = {
  * One Registry: a GitHub repository with a Manifest per Package and a Release per Artifact.
  *
  * All commands reach the Registry through this class. It knows the layout
- * (`packages/<name>.json`, tag `<name>-<version>[_<revision>]`) and the one rule that
+ * (`packages/<name>.json`, tag `<name>@<version>[_<revision>]`) and the one rule that
  * keeps a Publish safe: the Manifest is written last, so `panda install` never sees
  * an Artifact whose upload did not finish.
  *
