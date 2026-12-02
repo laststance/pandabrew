@@ -1,4 +1,5 @@
 import { access, constants, readdir } from 'node:fs/promises'
+import path from 'node:path'
 
 import { readConfig } from '../core/config.ts'
 import { PandaError } from '../core/errors.ts'
@@ -121,7 +122,13 @@ async function checkRegistry(runtime: Runtime, github: GitHubClient | undefined)
 /** Checks that Apps can be written to the folder they are installed to. */
 async function checkAppFolder(runtime: Runtime): Promise<Check> {
   const { appDir } = runtime.paths
-  const writable = await access(appDir, constants.W_OK).then(
+  // A folder that is not there yet is made by the first Install: what counts then is
+  // whether the nearest folder above it that exists can be written.
+  let nearest = appDir
+  while (!(await pathExists(nearest)) && path.dirname(nearest) !== nearest) {
+    nearest = path.dirname(nearest)
+  }
+  const writable = await access(nearest, constants.W_OK).then(
     () => true,
     () => false,
   )

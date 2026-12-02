@@ -322,6 +322,8 @@ test('points doctor at a Bin whose file was deleted by hand and at an App folder
   await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
   await panda(world, ['install', 'hello'])
   await rm(world.paths.packagesDir, { recursive: true })
+  // An App folder that exists and cannot be written; one that is merely missing is made by an Install.
+  await mkdir(world.paths.appDir, { recursive: true, mode: 0o555 })
 
   // Act
   const result = await panda(world, ['doctor', '--json'])
