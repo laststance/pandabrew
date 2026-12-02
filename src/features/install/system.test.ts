@@ -22,6 +22,8 @@ async function startNapper(root: string): Promise<{ app: string; pid: number }> 
   return { app, pid: child.pid ?? -1 }
 }
 
+/** The two tests that wait for an App to quit take the five seconds it is given; the third argument gives them room. */
+
 /** The real macOS side effects, with the Trash redirected into the test's own folder. */
 function systemIn(root: string): MacSystem {
   return createMacSystem(
@@ -58,7 +60,7 @@ test('ends an App that does not answer the request to quit when it is forced', a
 
   // Assert
   expect(await system.runningPids(app)).toEqual([])
-})
+}, 20_000)
 
 test('leaves an App that does not quit running unless it is forced, because it may hold unsaved work', async () => {
   // Arrange
@@ -73,7 +75,7 @@ test('leaves an App that does not quit running unless it is forced, because it m
   expect(error.code).toBe('SYSTEM_ERROR')
   expect(error.message).toBe('Napper.app did not quit.')
   expect(await system.runningPids(app)).toEqual([pid])
-})
+}, 20_000)
 
 test('numbers a second item of the same name in the Trash instead of replacing the first', async () => {
   // Arrange

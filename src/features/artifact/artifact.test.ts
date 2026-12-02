@@ -428,11 +428,8 @@ test('packs an App whose name starts with @, which tar would read as an archive 
 
   // Assert
   expect(entries).toEqual(['@Hello.app'])
-  expect(await readdir(path.join(restored, '@Hello.app', 'Contents'))).toEqual([
-    'Info.plist',
-    'MacOS',
-    'Resources',
-  ])
+  const contents = await readdir(path.join(restored, '@Hello.app', 'Contents'))
+  expect(contents.sort((a, b) => a.localeCompare(b))).toEqual(['Info.plist', 'MacOS', 'Resources'])
 })
 
 test('refuses to publish an App whose name starts with a dash', async () => {
