@@ -10,3 +10,7 @@ coverage
 .source
 .env*
 !.env.example
+
+# Local agent state; only the gstack pre-gate's policy is shared
+.gstack/*
+!.gstack/pregate.json

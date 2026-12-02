@@ -1,0 +1,13 @@
+{
+  "strays": {
+    "allow": [".gstack", ".github", "pnpm-workspace.yaml", "assets", "src", "tests", "website"]
+  },
+  "allowlist": [
+    {
+      "finding": "env.kv",
+      "paths": ["pnpm-lock.yaml"],
+      "pattern": "@inquirer/password",
+      "reason": "the name of an npm package (a dependency of release-it) in the lockfile; no secret value"
+    }
+  ]
+}
