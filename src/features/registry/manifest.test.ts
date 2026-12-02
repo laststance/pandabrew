@@ -445,3 +445,29 @@ test('keeps the fields of a Manifest that this version does not know through a P
     [1, undefined],
   ])
 })
+
+test('keeps a field inside asset that this version does not know through a Publish', () => {
+  // Arrange
+  const known = artifact({})
+  const text = JSON.stringify({
+    schemaVersion: 1,
+    name: 'rnote',
+    artifacts: [
+      { ...known, asset: { ...known.asset, mirror: 'https://example.com/rnote.tar.zst' } },
+    ],
+  })
+
+  // Act
+  const next = appendArtifact(
+    parseManifest(text, 'rnote'),
+    'rnote',
+    undefined,
+    artifact({ revision: 1 }),
+  )
+  const written = JSON.parse(serializeManifest(next)) as {
+    artifacts: { asset: { mirror?: string } }[]
+  }
+
+  // Assert
+  expect(written.artifacts[0]?.asset.mirror).toBe('https://example.com/rnote.tar.zst')
+})
