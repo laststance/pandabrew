@@ -15,5 +15,6 @@ test('documents every error code a command can report, and no code that does not
   const documented = [...errors.matchAll(/^\| `([A-Z_]+)`/gm)].map((match) => match[1])
 
   // Assert
-  expect(documented.toSorted()).toEqual([...PANDA_ERROR_CODES].toSorted())
+  expect(new Set(documented)).toEqual(new Set(PANDA_ERROR_CODES))
+  expect(documented.length).toBe(16)
 })

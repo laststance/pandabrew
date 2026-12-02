@@ -123,4 +123,12 @@ jobs:
             dist-bin/panda-darwin-x64.gz \
             dist-bin/SHA256SUMS \
             website/public/install.sh \
+            --clobber \
             --repo "$GITHUB_REPOSITORY"
+
+      # The Release was created as a draft: releases/latest keeps pointing at the previous one
+      # until this one has its binaries, so `curl ... install.sh | bash` never finds it half done.
+      - name: Publish the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v$VERSION" --draft=false --latest --repo "$GITHUB_REPOSITORY"

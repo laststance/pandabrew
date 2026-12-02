@@ -38,22 +38,28 @@ export function Terminal({
         <pre className="overflow-x-auto px-5 pt-1 pb-6 font-mono text-[0.82rem] leading-7 sm:text-[0.88rem]">
           {lines.map((line, index) => (
             <span key={index} className="block">
-              {line.kind === 'command' ? (
-                <>
-                  <span aria-hidden="true" className="text-bamboo select-none">
-                    ${' '}
-                  </span>
-                  <span className="font-bold text-white">{line.text}</span>
-                </>
-              ) : line.kind === 'remark' ? (
-                <span className="text-terminal-muted"># {line.text}</span>
-              ) : (
-                line.text || ' '
-              )}
+              {renderLine(line)}
             </span>
           ))}
         </pre>
       </figure>
     </div>
   )
+}
+
+/** Draws one line of the session: a command after its prompt, a remark as a comment, output as it is. */
+function renderLine(line: Line): ReactNode {
+  if (line.kind === 'command') {
+    return (
+      <>
+        <span aria-hidden="true" className="text-bamboo select-none">
+          ${' '}
+        </span>
+        <span className="font-bold text-white">{line.text}</span>
+      </>
+    )
+  }
+  if (line.kind === 'remark') return <span className="text-terminal-muted"># {line.text}</span>
+  // An empty line still needs a character to keep its height.
+  return line.text || ' '
 }

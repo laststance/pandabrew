@@ -197,6 +197,8 @@ export async function publishPackage(
  * Publishing `/Applications/Rnote.app` means this Mac runs exactly that Artifact; without a
  * Receipt the next `panda install rnote` would ask to replace the App with itself.
  * A Package with Bins is never recorded: their files are not where an Install puts them.
+ * A Receipt that names anything else (a Bin, another App) is left as it is: writing over
+ * it would forget files that only the next `panda upgrade` can remove properly.
  *
  * @returns Whether a Receipt was written.
  */
@@ -221,6 +223,13 @@ async function recordIfInPlace(
     other.apps.some((owned) => apps.some((app) => app.path === owned.path)),
   )
   if (taken) return false
+  // What this Package had installed besides these Apps must not drop out of the Receipt.
+  const current = await context.receipts.read(name)
+  const forgotten =
+    current !== undefined &&
+    (current.bins.length > 0 ||
+      current.apps.some((owned) => !apps.some((app) => app.path === owned.path)))
+  if (forgotten) return false
 
   await context.receipts.write({
     schemaVersion: 1,

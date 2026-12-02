@@ -12,6 +12,10 @@ export default defineConfig({
       typeAware: true,
       typeCheck: true,
     },
+    rules: {
+      // A second condition inside a ternary reads better as an if.
+      'no-nested-ternary': 'error',
+    },
   },
   pack: {
     entry: ['src/bin.ts'],

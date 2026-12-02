@@ -135,7 +135,9 @@ export async function installPackage(
       warnings: [],
     }
   }
-  const status = receipt === undefined ? 'installed' : same ? 'reinstalled' : 'upgraded'
+  // Nothing installed yet, the same Artifact again, or another one.
+  let status: InstallOutcome['status'] = 'installed'
+  if (receipt !== undefined) status = same ? 'reinstalled' : 'upgraded'
   return placeArtifact(context, spec.name, artifact, receipt, options, status)
 }
 

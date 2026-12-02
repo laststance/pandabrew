@@ -138,6 +138,11 @@ html {
   accent-color: var(--bamboo-deep);
 }
 
+/*
+ * A dialog of Fumadocs UI locks scrolling through react-remove-scroll, which pads the body with
+ * !important to make up for the hidden scrollbar. The gutter above already keeps that space, so
+ * the padding has to be undone, and only !important can outrank !important.
+ */
 html > body[data-scroll-locked] {
   margin-right: 0px !important;
   --removed-body-scroll-bar-size: 0px !important;

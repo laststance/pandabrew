@@ -110,5 +110,6 @@ async function walk(file: string, name: string, entries: Entry[]): Promise<void>
 
 /** Orders names by code unit, so the digest does not depend on the locale. */
 function compareNames(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0
+  if (a < b) return -1
+  return a > b ? 1 : 0
 }

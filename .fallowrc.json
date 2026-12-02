@@ -14,7 +14,7 @@
   "health": {
     // CRAP needs measured coverage. The end-to-end tests run the CLI as a child process, which
     // no coverage file sees, so the static guess would flag code that is tested.
-    "maxCrap": 10000,
+    "maxCrap": 120,
     // The fake GitHub server is a router: one branch per route is what it is.
     "ignore": ["tests/support/fake-github.ts"]
   },

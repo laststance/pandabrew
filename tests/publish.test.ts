@@ -3,6 +3,7 @@ import path from 'node:path'
 
 import { expect, test } from 'vite-plus/test'
 
+import { installPackage } from '../src/features/install/install.ts'
 import { pandaErrorOf } from './support/errors.ts'
 import { machOHeader, makeApp, makeBin } from './support/fixtures.ts'
 import { REGISTRY, createWorld } from './support/world.ts'
@@ -444,4 +445,26 @@ test("says that GitHub's rate limit is used up instead of blaming the token", as
   expect(error.code).toBe('GITHUB_ERROR')
   expect(error.message).toBe("GitHub's rate limit is used up.")
   expect(error.hint).toBe('Wait a few minutes and try again.')
+})
+
+test('keeps the Receipt of a Package that also has a Bin installed when only its App is published in place', async () => {
+  // Arrange
+  const world = await createWorld()
+  const build = path.join(world.buildDir, 'first')
+  const app = await makeApp(build, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app, await makeBin(build, 'hello-cli')], { name: 'hello' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  await writeFile(path.join(installed, 'Contents', 'Resources', 'note.txt'), 'rebuilt in place\n')
+
+  // Act
+  const outcome = await world.publish([installed], { name: 'hello' })
+
+  // Assert
+  expect(outcome.recordedAsInstalled).toBe(false)
+  expect(await world.receipts.read('hello')).toMatchObject({
+    version: '1.0.0',
+    revision: 0,
+    bins: [{ name: 'hello-cli' }],
+  })
 })

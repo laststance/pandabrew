@@ -88,7 +88,8 @@ export function InstallCommand({
             key={way}
             value={way}
             className={cn(
-              'rounded-full px-4 font-bold',
+              // The terminal is the only thing that casts a shadow (DESIGN.md), so the active tab does not.
+              'rounded-full px-4 font-bold group-data-[variant=default]/tabs-list:data-active:shadow-none',
               // On the bamboo field the tabs take the field's own ink in both themes.
               tone === 'field' &&
                 'text-bamboo-ink/75 hover:text-bamboo-ink data-active:bg-bamboo-ink data-active:text-white dark:text-bamboo-ink/75 dark:hover:text-bamboo-ink dark:data-active:border-transparent dark:data-active:bg-bamboo-ink dark:data-active:text-white',

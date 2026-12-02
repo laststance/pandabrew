@@ -42,7 +42,9 @@ Secondary text on a tinted ground is tinted from that ground, never neutral gray
 
 ## Shape and depth
 
-- Radius: 14px panels, 10px controls, full pills for commands and small controls.
+- Radius: 14px is the base (`--radius`). The terminal and the Registry tree, the two large panels, take
+  20px (`rounded-2xl`), command blocks 16px (`rounded-xl`), controls 10px, and commands and small
+  controls are full pills.
 - One elevation: a soft offset shadow (`0 18px 40px -24px`) on the terminal and nothing else. Panels use a
   border or a tint, never both a border and a shadow.
 
