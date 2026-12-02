@@ -37,7 +37,7 @@ const ArtifactSchema = z.looseObject({
   /** File names of the Bins at the root of the archive. */
   bins: z.array(z.string().regex(BIN_NAME_PATTERN)),
   /** Where the archive is stored: one asset of one GitHub Release of the Registry. */
-  asset: z.object({
+  asset: z.looseObject({
     id: z.number().int(),
     /** A plain file name: it is joined to a local folder when the archive is downloaded. */
     name: z.string().regex(BIN_NAME_PATTERN),
