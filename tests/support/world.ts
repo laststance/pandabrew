@@ -31,6 +31,8 @@ export type FakeSystem = MacSystem & {
   running: Set<string>
   /** Paths of the Apps that were asked to quit, in order. */
   quit: string[]
+  /** For each of them, whether an App that stays open was allowed to be ended. */
+  forced: boolean[]
   /** Paths of the Apps that were opened, in order. */
   launched: string[]
 }
@@ -109,10 +111,12 @@ export async function createWorld(): Promise<World> {
   const system: FakeSystem = {
     running: new Set(),
     quit: [],
+    forced: [],
     launched: [],
     runningPids: (appPath) => Promise.resolve(system.running.has(appPath) ? [4242] : []),
-    quitApp(appPath) {
+    quitApp(appPath, _pids, force) {
       system.quit.push(appPath)
+      system.forced.push(force)
       system.running.delete(appPath)
       return Promise.resolve()
     },

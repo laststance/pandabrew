@@ -41,19 +41,20 @@ export function createTerminalPrompter(): Prompter {
  *
  * @param prompter - The Prompter, or `undefined` when nobody can answer.
  * @param force - Whether `--force` was given.
- * @param ask - `question` is asked on a terminal; `refusal` is the error message without one.
+ * @param ask - `question` is asked on a terminal; `refusal` is the error message without one,
+ *   and `hint` replaces the general advice to pass `--force` where a safer way exists.
  * @throws PandaError `NEEDS_FORCE` when nobody can answer and `--force` was not given.
  * @throws PandaError `CANCELLED` when the user says no.
  */
 export async function requireConsent(
   prompter: Prompter | undefined,
   force: boolean,
-  ask: { question: string; refusal: string },
+  ask: { question: string; refusal: string; hint?: string },
 ): Promise<void> {
   if (force) return
   if (prompter === undefined) {
     throw new PandaError('NEEDS_FORCE', ask.refusal, {
-      hint: 'Run the command again with --force to go ahead.',
+      hint: ask.hint ?? 'Run the command again with --force to go ahead.',
     })
   }
   if (!(await prompter.confirm(ask.question)))

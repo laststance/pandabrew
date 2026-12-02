@@ -273,10 +273,11 @@ export async function uninstallPackage(
   for (const app of receipt.apps) {
     const pids = (await pathExists(app.path)) ? await context.system.runningPids(app.path) : []
     if (pids.length === 0) continue
-    await requireConsent(context.prompter, options.force, {
-      question: `${app.name} is running. Quit it to uninstall?`,
-      refusal: `${app.name} is running.`,
-    })
+    await requireConsent(
+      context.prompter,
+      options.force,
+      quitQuestion(app.name, `${app.name} is running. Quit it to uninstall?`),
+    )
     running.set(app.path, pids)
   }
 
@@ -453,7 +454,8 @@ async function placeArtifact(
     apps: placement.apps,
     bins: placement.bins,
   })
-  if (receipt !== undefined) await removeLeftovers(context, name, receipt, placement)
+  if (receipt !== undefined)
+    await removeLeftovers(context, name, receipt, placement, placing, options)
 
   const warnings = [...placing.warnings, ...pathWarnings(context, placement)]
   for (const warning of warnings) reporter.warn(warning)
@@ -523,6 +525,21 @@ async function askBeforePlacing(
       (candidate) => candidate.bins.some((owned) => samePlace(owned.path, bin.path)),
       await isOwnLink(receipt, bin.path, path.join(context.paths.packagesDir, name)),
     )
+  }
+  // An App the new Artifact leaves out is removed once the Install is done: ask about it now too.
+  for (const old of receipt?.apps ?? []) {
+    const kept = placement.apps.some((app) => samePlace(app.path, old.path))
+    if (kept || !(await pathExists(old.path))) continue
+    if ((await context.system.runningPids(old.path)).length === 0) continue
+    await requireConsent(
+      context.prompter,
+      options.force,
+      quitQuestion(
+        old.name,
+        `${old.name} is no longer part of ${name} and is running. Quit it to remove it?`,
+      ),
+    )
+    mayQuit.add(old.path)
   }
   return mayQuit
 }
@@ -596,8 +613,9 @@ async function placeApp(
     // It was started while the download ran: ask now.
     if (!placing.mayQuit.has(app.path))
       await requireConsent(context.prompter, options.force, quitQuestion(app.name))
-    await system.quitApp(app.path, pids, options.force)
+    // Noted first: an App that finishes closing only after the wait gave up is opened again too.
     placing.relaunch.push(app.path)
+    await system.quitApp(app.path, pids, options.force)
   }
   // Keep the current App within reach until the new one is in place.
   await mkdir(paths.replacedDir, { recursive: true })
@@ -654,27 +672,83 @@ async function placeBin(
   await rename(temporary, bin.path)
 }
 
-/** Removes what the previous Artifact of a Package had and the new one does not. */
+/**
+ * Removes what the previous Artifact of a Package had and the new one does not.
+ *
+ * It runs after the Receipt is written, so nothing here may fail the Install: whatever
+ * cannot be removed becomes a warning in `placing.warnings` that names where it is.
+ */
 async function removeLeftovers(
   context: InstallContext,
   name: string,
   previous: Receipt,
   placement: Placement,
+  placing: Placing,
+  options: ForceOption,
 ): Promise<void> {
   for (const old of previous.apps) {
     const kept = placement.apps.some((app) => samePlace(app.path, old.path))
-    if (!kept && (await pathExists(old.path))) await context.system.trash(old.path)
+    if (kept || !(await pathExists(old.path))) continue
+    const warning = await removeLeftoverApp(context, name, old, placing, options)
+    if (warning !== undefined) placing.warnings.push(warning)
   }
   for (const old of previous.bins) {
     const kept = placement.bins.some((bin) => samePlace(bin.path, old.path))
-    if (!kept && (await isLinkTo(old.path, old.target))) await rm(old.path, { force: true })
+    if (kept || !(await isLinkTo(old.path, old.target))) continue
+    await rm(old.path, { force: true }).catch(() => {
+      placing.warnings.push(`${old.path} could not be removed; remove it yourself`)
+    })
   }
   const previousShown = formatVersion(previous.version, previous.revision)
   if (previousShown !== placement.shown) {
-    await rm(path.join(context.paths.packagesDir, name, previousShown), {
-      recursive: true,
-      force: true,
+    const folder = path.join(context.paths.packagesDir, name, previousShown)
+    await rm(folder, { recursive: true, force: true }).catch(() => {
+      placing.warnings.push(`${folder} could not be removed; remove it yourself`)
     })
+  }
+}
+
+/**
+ * Moves one App that the new Artifact left out to the Trash.
+ *
+ * A running App is quit only when the user agreed to that before the download. When the
+ * Trash refuses the App, it is kept in `paths.replacedDir`, where `panda doctor` reminds of it.
+ *
+ * @returns A warning when the App is still somewhere on this Mac, otherwise `undefined`.
+ */
+async function removeLeftoverApp(
+  context: InstallContext,
+  name: string,
+  old: Receipt['apps'][number],
+  placing: Placing,
+  options: ForceOption,
+): Promise<string | undefined> {
+  const { system, paths } = context
+  const pids = await system.runningPids(old.path)
+  if (pids.length > 0) {
+    // Started after the questions were asked, or it does not quit: better left than ended unasked.
+    const quit =
+      placing.mayQuit.has(old.path) &&
+      (await system.quitApp(old.path, pids, options.force).then(
+        () => true,
+        () => false,
+      ))
+    if (!quit)
+      return `${old.name} is no longer part of ${name} but is running; it stays at ${old.path}`
+  }
+  try {
+    await system.trash(old.path)
+    return undefined
+  } catch {
+    // Not in the Trash: keep it where it can be found instead of leaving it without a Receipt.
+    try {
+      await mkdir(paths.replacedDir, { recursive: true })
+      const aside = path.join(await mkdtemp(path.join(paths.replacedDir, 'app-')), old.name)
+      await movePath(old.path, aside)
+      return `${old.name} could not be moved to the Trash; it is kept at ${aside}`
+    } catch {
+      return `${old.name} could not be moved to the Trash and is still at ${old.path}; remove it yourself`
+    }
   }
 }
 
@@ -738,10 +812,23 @@ async function isOwnLink(
   return target !== undefined && target.startsWith(`${packageDir}${path.sep}`)
 }
 
-function quitQuestion(appName: string): { question: string; refusal: string } {
+/**
+ * Words the question about a running App that has to quit.
+ *
+ * The hint names the safe way first: `--force` also ends an App that stays open, which
+ * loses unsaved work, so a script should not reach for it by default.
+ *
+ * @param appName - The App's file name.
+ * @param question - What a person is asked.
+ */
+function quitQuestion(
+  appName: string,
+  question = `${appName} is running. Quit it to continue? It is opened again afterwards.`,
+): { question: string; refusal: string; hint: string } {
   return {
-    question: `${appName} is running. Quit it to continue? It is opened again afterwards.`,
+    question,
     refusal: `${appName} is running.`,
+    hint: `Quit ${appName} and run the command again. --force quits it for you, and ends it if it stays open.`,
   }
 }
 

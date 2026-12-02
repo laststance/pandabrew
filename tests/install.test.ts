@@ -3,6 +3,7 @@ import path from 'node:path'
 
 import { expect, test } from 'vite-plus/test'
 
+import { PandaError } from '../src/core/errors.ts'
 import { exec } from '../src/core/exec.ts'
 import { pathExists } from '../src/core/fs.ts'
 import { digestTree } from '../src/features/artifact/digest.ts'
@@ -425,6 +426,8 @@ test('quits a running App before replacing it and opens it again afterwards', as
     'Hello.app is running. Quit it to continue? It is opened again afterwards.',
   ])
   expect(world.system.quit).toEqual([installed])
+  // The user said yes to quitting, not to ending the App: no signal without --force.
+  expect(world.system.forced).toEqual([false])
   expect(world.system.launched).toEqual([installed])
   expect(await installedNote(world)).toBe('second\n')
 })
@@ -508,6 +511,102 @@ test('removes the command of a Bin that the new Artifact no longer has', async (
   expect(await pathExists(path.join(world.paths.binDir, 'hello-cli'))).toBe(false)
   expect(await pathExists(path.join(world.paths.packagesDir, 'hello', '1.0.0'))).toBe(false)
   expect((await world.receipts.read('hello'))?.bins).toEqual([])
+})
+
+test('asks before removing an App the new Artifact leaves out while it is running', async () => {
+  // Arrange
+  const world = await createWorld()
+  const first = path.join(world.buildDir, 'first')
+  const hello = await makeApp(first, 'Hello.app', { version: '1.0.0' })
+  const extra = await makeApp(first, 'Extra.app', { version: '1.0.0' })
+  await world.publish([hello, extra], { name: 'hello' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const second = await makeApp(path.join(world.buildDir, 'second'), 'Hello.app', {
+    version: '1.1.0',
+  })
+  await world.publish([second], { name: 'hello', force: true })
+  const leftOut = path.join(world.paths.appDir, 'Extra.app')
+  world.system.running.add(leftOut)
+  const prompter = fakePrompter(true)
+
+  // Act
+  const outcome = await upgradePackages(world.installContext({ prompter }), [], { force: false })
+
+  // Assert
+  expect(prompter.asked).toEqual([
+    'Extra.app is no longer part of hello and is running. Quit it to remove it?',
+  ])
+  expect(world.system.quit).toEqual([leftOut])
+  // It is removed, not opened again.
+  expect(world.system.launched).toEqual([])
+  expect(await pathExists(leftOut)).toBe(false)
+  expect(await pathExists(path.join(world.paths.trashDir ?? '', 'Extra.app'))).toBe(true)
+  expect(outcome.upgraded.map((entry) => entry.name)).toEqual(['hello'])
+})
+
+test('leaves a running App the new Artifact leaves out in place when nobody can be asked', async () => {
+  // Arrange
+  const world = await createWorld()
+  const first = path.join(world.buildDir, 'first')
+  const hello = await makeApp(first, 'Hello.app', { version: '1.0.0' })
+  const extra = await makeApp(first, 'Extra.app', { version: '1.0.0' })
+  await world.publish([hello, extra], { name: 'hello' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const second = await makeApp(path.join(world.buildDir, 'second'), 'Hello.app', {
+    version: '1.1.0',
+  })
+  await world.publish([second], { name: 'hello', force: true })
+  const leftOut = path.join(world.paths.appDir, 'Extra.app')
+  world.system.running.add(leftOut)
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome.upgraded).toEqual([])
+  expect(outcome.failed.map((entry) => [entry.name, entry.code])).toEqual([
+    ['hello', 'NEEDS_FORCE'],
+  ])
+  expect(world.system.quit).toEqual([])
+  expect(await pathExists(leftOut)).toBe(true)
+  expect((await world.receipts.read('hello'))?.version).toBe('1.0.0')
+})
+
+test('reports the upgrade as done and keeps a left-out App findable when the Trash refuses it', async () => {
+  // Arrange
+  const world = await createWorld()
+  const first = path.join(world.buildDir, 'first')
+  const hello = await makeApp(first, 'Hello.app', { version: '1.0.0' })
+  const extra = await makeApp(first, 'Extra.app', { version: '1.0.0' })
+  await world.publish([hello, extra], { name: 'hello' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const second = await makeApp(path.join(world.buildDir, 'second'), 'Hello.app', {
+    version: '1.1.0',
+  })
+  await world.publish([second], { name: 'hello', force: true })
+  const realTrash = world.system.trash
+  world.system.trash = (target) =>
+    path.basename(target) === 'Extra.app'
+      ? Promise.reject(new PandaError('SYSTEM_ERROR', `${target} could not be moved to the Trash.`))
+      : realTrash(target)
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false })
+
+  // Assert
+  expect(outcome.failed).toEqual([])
+  expect(outcome.upgraded.map((entry) => entry.artifact)).toEqual(['1.1.0'])
+  expect(outcome.upgraded[0]?.warnings).toEqual([
+    expect.stringMatching(
+      /^Extra\.app could not be moved to the Trash; it is kept at .+\/replaced\/app-.+\/Extra\.app$/,
+    ),
+  ])
+  // Kept where doctor can find it, not left unmanaged in the App folder.
+  const holders = await readdir(world.paths.replacedDir)
+  expect(holders).toHaveLength(1)
+  expect(await readdir(path.join(world.paths.replacedDir, holders[0] ?? ''))).toEqual(['Extra.app'])
+  expect(await pathExists(path.join(world.paths.appDir, 'Extra.app'))).toBe(false)
+  expect((await world.receipts.read('hello'))?.version).toBe('1.1.0')
 })
 
 test('says a named Package is not installed instead of upgrading nothing', async () => {
@@ -615,6 +714,7 @@ test('quits a running App before uninstalling it when --force is given', async (
 
   // Assert
   expect(world.system.quit).toEqual([installed])
+  expect(world.system.forced).toEqual([true])
   expect(await pathExists(installed)).toBe(false)
 })
 
@@ -654,6 +754,37 @@ test('opens a running App again when the upgrade fails after it was quit', async
   // Assert
   expect(failure).toBeInstanceOf(Error)
   expect(world.system.quit).toEqual([installed])
+  expect(world.system.forced).toEqual([true])
+  expect(world.system.launched).toEqual([installed])
+})
+
+test('opens an App again that finished quitting only after the upgrade had given up on it', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  world.system.running.add(installed)
+  // The App is still closing when the wait ends, and is gone a moment later.
+  world.system.quitApp = (appPath) => {
+    world.system.running.delete(appPath)
+    return Promise.reject(new PandaError('SYSTEM_ERROR', 'Hello.app did not quit.'))
+  }
+
+  // Act
+  const outcome = await upgradePackages(
+    world.installContext({ prompter: fakePrompter(true) }),
+    [],
+    {
+      force: false,
+    },
+  )
+
+  // Assert
+  expect(outcome.failed.map((entry) => [entry.name, entry.code])).toEqual([
+    ['hello', 'SYSTEM_ERROR'],
+  ])
   expect(world.system.launched).toEqual([installed])
 })
 
@@ -881,6 +1012,7 @@ test('quits a running App and uninstalls it when the user answers yes', async ()
 
   // Assert
   expect(world.system.quit).toEqual([installed])
+  expect(world.system.forced).toEqual([false])
   expect(await pathExists(installed)).toBe(false)
   expect(await pathExists(path.join(world.paths.trashDir ?? '', 'Hello.app'))).toBe(true)
 })
@@ -1045,7 +1177,7 @@ test('upgrades the other Packages when one of them needs an answer nobody can gi
       name: 'bbb',
       code: 'NEEDS_FORCE',
       message: 'bbb.app is running.',
-      hint: 'Run the command again with --force to go ahead.',
+      hint: 'Quit bbb.app and run the command again. --force quits it for you, and ends it if it stays open.',
     },
   ])
   expect((await world.receipts.read('bbb'))?.revision).toBe(0)

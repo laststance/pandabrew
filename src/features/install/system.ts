@@ -7,9 +7,9 @@ import { exec } from '../../core/exec.ts'
 import { movePath } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
 
-/** How long a running App gets to quit after it was asked, before it is sent SIGTERM. */
+/** How long a running App gets to quit after it was asked, before anything else is tried. */
 const QUIT_GRACE_MS = 5_000
-/** How long an App gets to exit after SIGTERM. */
+/** How long an App gets after that: to exit after SIGTERM with `--force`, to finish closing without it. */
 const TERM_GRACE_MS = 10_000
 const POLL_MS = 100
 
@@ -40,15 +40,15 @@ export type MacSystem = {
    */
   runningPids(appPath: string): Promise<number[]>
   /**
-   * Quits a running App and waits until it is gone.
+   * Asks a running App to quit, the way Cmd-Q does, and waits until it is gone.
+   *
+   * An App that stays open may be asking about unsaved work, so it is sent a signal only
+   * when `force` is set. Without it the App gets the same time to finish closing.
    *
    * @param appPath - Path of the `.app` bundle.
    * @param pids - The processes found by {@link MacSystem.runningPids}.
-   * @throws PandaError `SYSTEM_ERROR` when the App is still running after it was asked and signalled.
-   */
-  /**
-   * Asks an App to quit and waits for it. An App that stays open (it may be asking about
-   * unsaved work) is ended only when `force` is set; otherwise this throws `SYSTEM_ERROR`.
+   * @param force - Whether an App that does not quit may be ended with SIGTERM.
+   * @throws PandaError `SYSTEM_ERROR` when the App is still running at the end.
    */
   quitApp(appPath: string, pids: number[], force: boolean): Promise<void>
   /**
@@ -78,9 +78,13 @@ export type MacSystem = {
  * Creates the {@link MacSystem} that talks to macOS.
  *
  * @param paths - `trashDir`, when set, replaces the user's Trash.
+ * @param grace - How long an App gets to quit and, after that, to exit; shortened by tests.
  * @returns The system.
  */
-export function createMacSystem(paths: PandaPaths): MacSystem {
+export function createMacSystem(
+  paths: PandaPaths,
+  grace: { quitMs: number; termMs: number } = { quitMs: QUIT_GRACE_MS, termMs: TERM_GRACE_MS },
+): MacSystem {
   return {
     async runningPids(appPath) {
       const result = await exec('/bin/ps', ['-axww', '-o', 'pid=,comm='])
@@ -103,12 +107,13 @@ export function createMacSystem(paths: PandaPaths): MacSystem {
       // Ask the way Cmd-Q does, so the App can save its state. AppleScript takes a full path as the application.
       const quoted = appPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
       await exec('/usr/bin/osascript', ['-e', `tell application "${quoted}" to quit`], {
-        timeoutMs: QUIT_GRACE_MS,
+        timeoutMs: grace.quitMs,
       })
-      if (await waitForExit(pids, QUIT_GRACE_MS)) return
+      if (await waitForExit(pids, grace.quitMs)) return
       // Still open: it may be asking whether to save. Ending it now would lose that work,
-      // so only --force goes on.
+      // so only --force goes on to a signal. Without it the App gets the same time to finish closing.
       if (!force) {
+        if (await waitForExit(pids, grace.termMs)) return
         throw new PandaError('SYSTEM_ERROR', `${path.basename(appPath)} did not quit.`, {
           hint: 'It may be asking about unsaved work. Finish in the App and run the command again, or pass --force to end it.',
         })
@@ -122,7 +127,7 @@ export function createMacSystem(paths: PandaPaths): MacSystem {
           // Already gone.
         }
       }
-      if (await waitForExit(pids, TERM_GRACE_MS)) return
+      if (await waitForExit(pids, grace.termMs)) return
       throw new PandaError('SYSTEM_ERROR', `${path.basename(appPath)} did not quit.`, {
         hint: 'Quit it yourself and run the command again.',
       })
