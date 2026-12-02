@@ -31,6 +31,8 @@ panda list --json
     {
       "name": "rnote",
       "version": "1.0.0",
+      "revision": 1,
+      "artifact": "1.0.0_1",
       "apps": ["/Applications/Rnote.app"],
       "bins": [],
       "registry": "you/my-apps",
@@ -39,6 +41,8 @@ panda list --json
   ]
 }
 ```
+
+Wherever a result names an Artifact it carries the same three fields: `version`, `revision`, and `artifact`, the two written together the way `panda install rnote@1.0.0_1` takes them. `search`, `info` and `outdated` nest them under `latest` and `installed`.
 
 Without `--json`, piped output is [TOON](https://github.com/toon-format/toon), a compact format that costs fewer tokens. `--format` selects `json`, `yaml`, `md` or `jsonl`.
 

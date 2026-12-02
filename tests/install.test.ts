@@ -386,7 +386,14 @@ test('upgrades to the Artifact published last and moves the previous App to the 
 
   // Assert
   expect(outcome.upgraded).toMatchObject([
-    { name: 'hello', version: '1.0.0', revision: 1, status: 'upgraded', previous: '1.0.0' },
+    {
+      name: 'hello',
+      version: '1.0.0',
+      revision: 1,
+      artifact: '1.0.0_1',
+      status: 'upgraded',
+      previous: { version: '1.0.0', revision: 0, artifact: '1.0.0' },
+    },
   ])
   expect(await installedNote(world)).toBe('second\n')
   const trashed = path.join(
@@ -527,7 +534,13 @@ test('lists an installed Package as outdated once a newer Artifact is published'
 
   // Assert
   expect(report).toEqual({
-    outdated: [{ name: 'hello', installed: '1.0.0', latest: '1.0.0_1' }],
+    outdated: [
+      {
+        name: 'hello',
+        installed: { version: '1.0.0', revision: 0, artifact: '1.0.0' },
+        latest: { version: '1.0.0', revision: 1, artifact: '1.0.0_1' },
+      },
+    ],
     skipped: [],
   })
 })

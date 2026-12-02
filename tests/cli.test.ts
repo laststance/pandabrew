@@ -6,7 +6,7 @@ import { expect, test } from 'vite-plus/test'
 import { exec } from '../src/core/exec.ts'
 import { pathExists } from '../src/core/fs.ts'
 import { panda } from './support/cli.ts'
-import { makeApp, makeBin } from './support/fixtures.ts'
+import { machOHeader, makeApp, makeBin } from './support/fixtures.ts'
 import { REGISTRY, createWorld } from './support/world.ts'
 import type { World } from './support/world.ts'
 
@@ -37,7 +37,20 @@ test('takes an App from a build folder to another folder through publish, search
   })
   expect(searched.json()).toEqual({
     registry: REGISTRY,
-    packages: [{ name: 'hello', version: '1.2.0', description: 'Says hello', installed: null }],
+    packages: [
+      {
+        name: 'hello',
+        description: 'Says hello',
+        latest: {
+          version: '1.2.0',
+          revision: 0,
+          artifact: '1.2.0',
+          arch: 'universal',
+          runsHere: true,
+        },
+        installed: null,
+      },
+    ],
     problems: [],
   })
   const target = path.join(world.paths.appDir, 'Hello.app')
@@ -45,7 +58,9 @@ test('takes an App from a build folder to another folder through publish, search
     packages: [{ name: 'hello', status: 'installed', apps: [target] }],
   })
   expect(listed.json()).toMatchObject({
-    packages: [{ name: 'hello', version: '1.2.0', apps: [target], bins: [] }],
+    packages: [
+      { name: 'hello', version: '1.2.0', revision: 0, artifact: '1.2.0', apps: [target], bins: [] },
+    ],
   })
   expect(await readFile(path.join(target, 'Contents', 'Resources', 'note.txt'), 'utf8')).toBe(
     'bamboo\n',
@@ -67,10 +82,24 @@ test('shows a republished build as outdated and installs it with upgrade', async
 
   // Assert
   expect(outdated.json()).toMatchObject({
-    outdated: [{ name: 'hello', installed: '1.2.0', latest: '1.2.0_1' }],
+    outdated: [
+      {
+        name: 'hello',
+        installed: { version: '1.2.0', revision: 0, artifact: '1.2.0' },
+        latest: { version: '1.2.0', revision: 1, artifact: '1.2.0_1' },
+      },
+    ],
   })
   expect(upgraded.json()).toMatchObject({
-    upgraded: [{ name: 'hello', revision: 1, previous: '1.2.0' }],
+    upgraded: [
+      {
+        name: 'hello',
+        version: '1.2.0',
+        revision: 1,
+        artifact: '1.2.0_1',
+        previous: { version: '1.2.0', revision: 0, artifact: '1.2.0' },
+      },
+    ],
     current: [],
   })
   const note = path.join(world.paths.appDir, 'Hello.app', 'Contents', 'Resources', 'note.txt')
@@ -108,12 +137,18 @@ test('lists every published Artifact of a Package with info, newest first', asyn
   expect(info.json()).toMatchObject({
     name: 'hello',
     registry: REGISTRY,
-    latest: '1.0.0_1',
+    latest: {
+      version: '1.0.0',
+      revision: 1,
+      artifact: '1.0.0_1',
+      arch: 'universal',
+      runsHere: true,
+    },
     installed: null,
     apps: ['Hello.app'],
     artifacts: [
-      { version: '1.0.0_1', arch: 'universal' },
-      { version: '1.0.0', arch: 'universal' },
+      { version: '1.0.0', revision: 1, artifact: '1.0.0_1', arch: 'universal' },
+      { version: '1.0.0', revision: 0, artifact: '1.0.0', arch: 'universal' },
     ],
   })
 })
@@ -340,4 +375,44 @@ test('shows a person the installed Packages as a table and progress lines during
   expect(installed.stdout).toContain(`✓ ${target}`)
   expect(installed.stdout).toContain('🎋 hello 1.2.0 installed')
   expect(listed.stdout).toContain(`hello  1.2.0  ${target}`)
+})
+
+test('shows in search and info the Artifact this Mac would install, not a newer one built for the other architecture', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const other = process.arch === 'arm64' ? 'x64' : 'arm64'
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+  const native = await makeBin(path.join(world.buildDir, 'native'), 'hello', machOHeader([other]))
+  await world.publish([native], { version: '0.2.0' })
+
+  // Act
+  const search = await panda(world, ['search', '--json'])
+  const info = await panda(world, ['info', 'hello', '--json'])
+
+  // Assert
+  expect(search.json()).toMatchObject({
+    packages: [{ name: 'hello', latest: { artifact: '0.1.0', arch: 'universal', runsHere: true } }],
+  })
+  expect(info.json()).toMatchObject({
+    latest: { artifact: '0.1.0', arch: 'universal', runsHere: true },
+    artifacts: [{ artifact: '0.2.0' }, { artifact: '0.1.0' }],
+  })
+})
+
+test('says in search that the only Artifact of a Package does not run on this Mac', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const other = process.arch === 'arm64' ? 'x64' : 'arm64'
+  const native = await makeBin(world.buildDir, 'hello', machOHeader([other]))
+  await world.publish([native], { version: '0.2.0' })
+
+  // Act
+  const search = await panda(world, ['search', '--json'])
+  const table = await panda(world, ['search'], { tty: true })
+
+  // Assert
+  expect(search.json()).toMatchObject({
+    packages: [{ name: 'hello', latest: { artifact: '0.2.0', arch: other, runsHere: false } }],
+  })
+  expect(table.stdout).toContain(`hello  0.2.0 (${other} only)`)
 })

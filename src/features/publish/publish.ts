@@ -10,6 +10,7 @@ import { inspectSources } from '../artifact/inspect.ts'
 import type { Sources } from '../artifact/inspect.ts'
 import type { ReceiptStore } from '../install/receipts.ts'
 import {
+  artifactRef,
   assertPackageName,
   assertVersion,
   assetName,
@@ -17,7 +18,7 @@ import {
   formatVersion,
   nextRevision,
 } from '../registry/manifest.ts'
-import type { Arch, Artifact } from '../registry/manifest.ts'
+import type { Arch, Artifact, ArtifactRef } from '../registry/manifest.ts'
 import type { Registry } from '../registry/registry.ts'
 
 /** Everything a Publish needs from the outside. */
@@ -42,10 +43,8 @@ export type PublishOptions = {
 }
 
 /** What `panda publish` did or would do. */
-export type PublishOutcome = {
+export type PublishOutcome = ArtifactRef & {
   name: string
-  version: string
-  revision: number
   arch: Arch
   /** `unchanged`: the content is already the latest Artifact, nothing was uploaded. */
   status: 'published' | 'unchanged' | 'dry-run'
@@ -103,7 +102,6 @@ export async function publishPackage(
 
   const outcome = {
     name,
-    version,
     arch: sources.arch,
     newPackage: manifest === undefined,
     apps: sources.apps.map((app) => app.name),
@@ -119,7 +117,7 @@ export async function publishPackage(
     )
     return {
       ...outcome,
-      revision: latest.revision,
+      ...artifactRef(version, latest.revision),
       status: 'unchanged',
       bytes: latest.asset.size,
       recordedAsInstalled: recorded,
@@ -132,7 +130,7 @@ export async function publishPackage(
     reporter.note(`Would publish ${name} ${shown} (${sources.arch}) to ${registry.repo}`)
     return {
       ...outcome,
-      revision,
+      ...artifactRef(version, revision),
       status: 'dry-run',
       bytes: sources.totalBytes,
       recordedAsInstalled: false,
@@ -183,7 +181,7 @@ export async function publishPackage(
     )
     return {
       ...outcome,
-      revision: published.artifact.revision,
+      ...artifactRef(published.artifact.version, published.artifact.revision),
       status: 'published',
       bytes: archive.size,
       recordedAsInstalled: recorded,

@@ -98,6 +98,34 @@ export function formatVersion(version: string, revision: number): string {
   return revision === 0 ? version : `${version}_${revision}`
 }
 
+/** Which Artifact of a Package something is about, in the two forms a caller needs. */
+export type ArtifactRef = {
+  /** The Version, such as `1.0.0`. */
+  version: string
+  /** The Revision; 0 for the first Publish of that Version. */
+  revision: number
+  /** Both written together, as `panda install <name>@<artifact>` takes them: `1.0.0` or `1.0.0_2`. */
+  artifact: string
+}
+
+/**
+ * Describes an Artifact by its Version, its Revision and their written form.
+ *
+ * Every result that names an Artifact carries these three fields, so that a caller can
+ * compare two results field by field and can pass `artifact` straight back to `panda install`.
+ *
+ * @param version - The Version, such as `1.0.0`.
+ * @param revision - The Revision; 0 for the first Publish of that Version.
+ *
+ * @example
+ * ```ts
+ * artifactRef('1.0.0', 2) // => { version: '1.0.0', revision: 2, artifact: '1.0.0_2' }
+ * ```
+ */
+export function artifactRef(version: string, revision: number): ArtifactRef {
+  return { version, revision, artifact: formatVersion(version, revision) }
+}
+
 /**
  * Names the git tag of the GitHub Release that holds one Artifact.
  *

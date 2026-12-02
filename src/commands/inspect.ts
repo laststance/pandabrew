@@ -3,9 +3,57 @@ import { z } from 'incur'
 import { PandaError } from '../core/errors.ts'
 import { formatBytes } from '../core/reporter.ts'
 import { findOutdated } from '../features/install/install.ts'
-import { assertPackageName, formatVersion } from '../features/registry/manifest.ts'
+import { artifactRef, assertPackageName, selectArtifact } from '../features/registry/manifest.ts'
+import type { Arch, ArtifactRef, HostArch, Manifest } from '../features/registry/manifest.ts'
 import { openRegistry, print, runCommand, table } from './runtime.ts'
 import type { PandaCli } from './runtime.ts'
+
+/** The Artifact of a Package that `search` and `info` call its latest. */
+type LatestArtifact = ArtifactRef & {
+  arch: Arch
+  /** `false` when no Artifact of the Package runs on this Mac; then this is simply the one published last. */
+  runsHere: boolean
+  apps: string[]
+  bins: string[]
+}
+
+/**
+ * Finds the Artifact that `panda install <name>` would bring to this Mac.
+ *
+ * `search` and `info` show the same Artifact that `install`, `upgrade` and `outdated`
+ * act on: the one published last that runs here. When none does, they show the one
+ * published last and say that it does not run here.
+ *
+ * @param manifest - The Manifest of the Package.
+ * @param host - This Mac's architecture.
+ * @returns The Artifact, or `null` for a Manifest without any.
+ */
+function latestFor(manifest: Manifest, host: HostArch): LatestArtifact | null {
+  const last = manifest.artifacts.at(-1)
+  if (last === undefined) return null
+  let chosen = last
+  let runsHere = true
+  try {
+    chosen = selectArtifact(manifest, {}, host)
+  } catch (error) {
+    // Every Artifact is for the other architecture: show the last one, marked.
+    if (!(error instanceof PandaError && error.code === 'ARCH_MISMATCH')) throw error
+    runsHere = false
+  }
+  return {
+    ...artifactRef(chosen.version, chosen.revision),
+    arch: chosen.arch,
+    runsHere,
+    apps: chosen.apps,
+    bins: chosen.bins,
+  }
+}
+
+/** Writes an Artifact for a person, with its architecture when it does not run on this Mac. */
+function describeLatest(latest: LatestArtifact | null): string {
+  if (latest === null) return ''
+  return latest.runsHere ? latest.artifact : `${latest.artifact} (${latest.arch} only)`
+}
 
 /**
  * Adds `panda list`, `search`, `info` and `outdated`.
@@ -24,7 +72,7 @@ export function registerInspectCommands(cli: PandaCli): void {
         const receipts = await runtime.receipts.list()
         const packages = receipts.map((receipt) => ({
           name: receipt.name,
-          version: formatVersion(receipt.version, receipt.revision),
+          ...artifactRef(receipt.version, receipt.revision),
           apps: receipt.apps.map((app) => app.path),
           bins: receipt.bins.map((bin) => bin.path),
           registry: receipt.registry,
@@ -38,7 +86,7 @@ export function registerInspectCommands(cli: PandaCli): void {
             : table(
                 packages.map((entry) => [
                   entry.name,
-                  entry.version,
+                  entry.artifact,
                   [...entry.apps, ...entry.bins].join(', '),
                 ]),
               ),
@@ -66,14 +114,22 @@ export function registerInspectCommands(cli: PandaCli): void {
               (manifest.description ?? '').toLowerCase().includes(query),
           )
           .map((manifest) => {
-            const latest = manifest.artifacts.at(-1)
+            const latest = latestFor(manifest, runtime.host)
             const receipt = receipts.find((candidate) => candidate.name === manifest.name)
             return {
               name: manifest.name,
-              version: latest === undefined ? '' : formatVersion(latest.version, latest.revision),
               description: manifest.description ?? '',
+              latest:
+                latest === null
+                  ? null
+                  : {
+                      ...artifactRef(latest.version, latest.revision),
+                      arch: latest.arch,
+                      runsHere: latest.runsHere,
+                    },
               installed:
-                receipt === undefined ? null : formatVersion(receipt.version, receipt.revision),
+                receipt === undefined ? null : artifactRef(receipt.version, receipt.revision),
+              shown: describeLatest(latest),
             }
           })
 
@@ -89,13 +145,17 @@ export function registerInspectCommands(cli: PandaCli): void {
             : table(
                 packages.map((entry) => [
                   entry.name,
-                  entry.version,
-                  entry.installed === null ? '' : `installed ${entry.installed}`,
+                  entry.shown,
+                  entry.installed === null ? '' : `installed ${entry.installed.artifact}`,
                   entry.description,
                 ]),
               ),
         )
-        return { registry: registry.repo, packages, problems }
+        return {
+          registry: registry.repo,
+          packages: packages.map(({ shown: _shown, ...entry }) => entry),
+          problems,
+        }
       }),
   })
 
@@ -114,19 +174,25 @@ export function registerInspectCommands(cli: PandaCli): void {
           })
         }
         const receipt = await runtime.receipts.read(name)
-        const latest = manifest.artifacts.at(-1)
+        const latest = latestFor(manifest, runtime.host)
         const info = {
           name,
           description: manifest.description ?? '',
           registry: registry.repo,
-          latest: latest === undefined ? '' : formatVersion(latest.version, latest.revision),
-          installed:
-            receipt === undefined ? null : formatVersion(receipt.version, receipt.revision),
+          latest:
+            latest === null
+              ? null
+              : {
+                  ...artifactRef(latest.version, latest.revision),
+                  arch: latest.arch,
+                  runsHere: latest.runsHere,
+                },
+          installed: receipt === undefined ? null : artifactRef(receipt.version, receipt.revision),
           apps: latest?.apps ?? [],
           bins: latest?.bins ?? [],
           // Newest first: that is the one people look for.
           artifacts: manifest.artifacts.toReversed().map((artifact) => ({
-            version: formatVersion(artifact.version, artifact.revision),
+            ...artifactRef(artifact.version, artifact.revision),
             arch: artifact.arch,
             size: artifact.asset.size,
             publishedAt: artifact.publishedAt,
@@ -134,17 +200,17 @@ export function registerInspectCommands(cli: PandaCli): void {
         }
 
         print(runtime, [
-          `${info.name} ${info.latest}${info.description === '' ? '' : ` — ${info.description}`}`,
+          `${info.name} ${describeLatest(latest)}${info.description === '' ? '' : ` — ${info.description}`}`,
           ...table([
             ['Registry', info.registry],
-            ['Installed', info.installed ?? 'no'],
+            ['Installed', info.installed?.artifact ?? 'no'],
             ['Apps', info.apps.join(', ') || '—'],
             ['Bins', info.bins.join(', ') || '—'],
           ]),
           'Artifacts',
           ...table(
             info.artifacts.map((artifact) => [
-              `  ${artifact.version}`,
+              `  ${artifact.artifact}`,
               artifact.arch,
               formatBytes(artifact.size),
               artifact.publishedAt.slice(0, 10),
@@ -175,7 +241,7 @@ export function registerInspectCommands(cli: PandaCli): void {
             : table(
                 report.outdated.map((entry) => [
                   entry.name,
-                  `${entry.installed} → ${entry.latest}`,
+                  `${entry.installed.artifact} → ${entry.latest.artifact}`,
                 ]),
               ),
         )

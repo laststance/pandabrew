@@ -1,21 +1,28 @@
+/**
+ * Every reason a Pandabrew operation can fail. The docs list them (`website/content/docs/commands.mdx`),
+ * and a test keeps that list and this one the same.
+ */
+export const PANDA_ERROR_CODES = [
+  'ARCH_MISMATCH',
+  'CANCELLED',
+  'CHECKSUM_MISMATCH',
+  'CONFLICT',
+  'GITHUB_ERROR',
+  'INVALID_INPUT',
+  'INVALID_MANIFEST',
+  'NEEDS_FORCE',
+  'NOT_INSTALLED',
+  'NO_REGISTRY',
+  'NO_TOKEN',
+  'PACKAGE_NOT_FOUND',
+  'REGISTRY_NOT_FOUND',
+  'SYSTEM_ERROR',
+  'UNSUPPORTED_PLATFORM',
+  'VERSION_NOT_FOUND',
+] as const
+
 /** Machine-readable reasons a Pandabrew operation can fail. Shown as `code` in `--json` output. */
-export type PandaErrorCode =
-  | 'ARCH_MISMATCH'
-  | 'CANCELLED'
-  | 'CHECKSUM_MISMATCH'
-  | 'CONFLICT'
-  | 'GITHUB_ERROR'
-  | 'INVALID_INPUT'
-  | 'INVALID_MANIFEST'
-  | 'NEEDS_FORCE'
-  | 'NOT_INSTALLED'
-  | 'NO_REGISTRY'
-  | 'NO_TOKEN'
-  | 'PACKAGE_NOT_FOUND'
-  | 'REGISTRY_NOT_FOUND'
-  | 'SYSTEM_ERROR'
-  | 'UNSUPPORTED_PLATFORM'
-  | 'VERSION_NOT_FOUND'
+export type PandaErrorCode = (typeof PANDA_ERROR_CODES)[number]
 
 /**
  * An expected failure with a message a user can act on.

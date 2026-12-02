@@ -43,9 +43,10 @@ Pandabrew replaces only what it installed itself without asking. For everything 
 | Situation                                                    | In a terminal              | In a script or for an agent |
 | ------------------------------------------------------------ | -------------------------- | --------------------------- |
 | An App or command of the same name exists and has no Receipt | asks whether to replace it | stops; needs `--force`      |
+| You put a file of your own where the link of a Bin was       | asks whether to replace it | stops; needs `--force`      |
 | The App to replace or remove is running                      | asks whether to quit it    | stops; needs `--force`      |
 
-Whatever is replaced goes to the Trash, not away. A running App is asked to quit the way Cmd-Q does, and is opened again after an upgrade.
+Whatever is replaced goes to the Trash, not away. If the Trash cannot take an App, the App is kept in `~/.pandabrew/replaced` and `panda doctor` reminds you of it. A running App is asked to quit the way Cmd-Q does, and is opened again after an upgrade.
 
 `--force` (`-f`) answers yes to these questions and also reinstalls a Package that is already installed.
 

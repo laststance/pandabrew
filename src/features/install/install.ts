@@ -8,8 +8,13 @@ import { requireConsent } from '../../core/prompter.ts'
 import type { Prompter } from '../../core/prompter.ts'
 import type { Reporter } from '../../core/reporter.ts'
 import { extractArchive } from '../artifact/archive.ts'
-import { assertPackageName, formatVersion, selectArtifact } from '../registry/manifest.ts'
-import type { Artifact, HostArch, PackageSpec } from '../registry/manifest.ts'
+import {
+  artifactRef,
+  assertPackageName,
+  formatVersion,
+  selectArtifact,
+} from '../registry/manifest.ts'
+import type { Artifact, ArtifactRef, HostArch, PackageSpec } from '../registry/manifest.ts'
 import type { Registry } from '../registry/registry.ts'
 import type { Receipt, ReceiptStore } from './receipts.ts'
 import type { MacSystem } from './system.ts'
@@ -37,13 +42,11 @@ export type ForceOption = {
 }
 
 /** What happened to one Package during install or upgrade. */
-export type InstallOutcome = {
+export type InstallOutcome = ArtifactRef & {
   name: string
-  version: string
-  revision: number
   status: 'installed' | 'upgraded' | 'reinstalled' | 'already-installed'
-  /** The version that was installed before, written as `1.0.0_2`. */
-  previous: string | undefined
+  /** The Artifact that was installed before, if the Package was installed. */
+  previous: ArtifactRef | undefined
   /** Paths of the Apps now in place. */
   apps: string[]
   /** Paths of the links to the Bins now in place. */
@@ -69,17 +72,15 @@ export type UpgradeOutcome = {
 /** An installed Package for which the Registry has a newer Artifact. */
 export type OutdatedPackage = {
   name: string
-  /** Installed version, written as `1.0.0_2`. */
-  installed: string
-  /** Latest version in the Registry, written the same way. */
-  latest: string
+  /** The Artifact that is installed. */
+  installed: ArtifactRef
+  /** The Artifact published last that runs on this Mac. */
+  latest: ArtifactRef
 }
 
 /** The result of `panda uninstall` for one Package. */
-export type UninstallOutcome = {
+export type UninstallOutcome = ArtifactRef & {
   name: string
-  version: string
-  revision: number
   /** Paths that were moved to the Trash or removed. */
   removed: string[]
 }
@@ -126,8 +127,7 @@ export async function installPackage(
     context.reporter.note(`${spec.name} ${shown} is already installed`)
     return {
       name: spec.name,
-      version: artifact.version,
-      revision: artifact.revision,
+      ...artifactRef(artifact.version, artifact.revision),
       status: 'already-installed',
       previous: undefined,
       apps: receipt.apps.map((app) => app.path),
@@ -198,8 +198,8 @@ export async function findOutdated(
     else if (check.latest !== undefined) {
       outdated.push({
         name: check.receipt.name,
-        installed: formatVersion(check.receipt.version, check.receipt.revision),
-        latest: formatVersion(check.latest.version, check.latest.revision),
+        installed: artifactRef(check.receipt.version, check.receipt.revision),
+        latest: artifactRef(check.latest.version, check.latest.revision),
       })
     }
   }
@@ -264,7 +264,7 @@ export async function uninstallPackage(
   await context.receipts.remove(name)
 
   context.reporter.success(`${name} ${shown} uninstalled`)
-  return { name, version: receipt.version, revision: receipt.revision, removed }
+  return { name, ...artifactRef(receipt.version, receipt.revision), removed }
 }
 
 /** One installed Package compared with the Registry. */
@@ -351,7 +351,7 @@ async function placeArtifact(
   const { paths, system, reporter } = context
   const shown = formatVersion(artifact.version, artifact.revision)
   const previous =
-    receipt === undefined ? undefined : formatVersion(receipt.version, receipt.revision)
+    receipt === undefined ? undefined : artifactRef(receipt.version, receipt.revision)
   const placement: Placement = {
     shown,
     apps: artifact.apps.map((app) => ({ name: app, path: path.join(paths.appDir, app) })),
@@ -363,7 +363,7 @@ async function placeArtifact(
   }
   reporter.step(
     status === 'upgraded'
-      ? `Upgrading ${name} ${previous} → ${shown}`
+      ? `Upgrading ${name} ${previous?.artifact} → ${shown}`
       : `Installing ${name} ${shown}`,
   )
 
@@ -413,8 +413,7 @@ async function placeArtifact(
 
   return {
     name,
-    version: artifact.version,
-    revision: artifact.revision,
+    ...artifactRef(artifact.version, artifact.revision),
     status,
     previous,
     apps: placement.apps.map((app) => app.path),
