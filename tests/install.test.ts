@@ -614,3 +614,25 @@ test('says a Package is not installed instead of uninstalling nothing', async ()
   expect(error.code).toBe('NOT_INSTALLED')
   expect(error.hint).toBe('See what is installed with `panda list`.')
 })
+
+test('opens a running App again when the upgrade fails after it was quit', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  world.system.running.add(installed)
+  world.system.trash = () => Promise.reject(new Error('the Trash is not available'))
+
+  // Act
+  const failure: unknown = await upgradePackages(world.installContext(), [], { force: true }).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+
+  // Assert
+  expect(failure).toBeInstanceOf(Error)
+  expect(world.system.quit).toEqual([installed])
+  expect(world.system.launched).toEqual([installed])
+})

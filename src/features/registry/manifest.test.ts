@@ -403,3 +403,16 @@ test('rejects a Manifest whose Bin name is a hidden file', () => {
   // Assert
   expect(error.code).toBe('INVALID_MANIFEST')
 })
+
+test('rejects a Manifest whose archive name would be downloaded outside the work folder', () => {
+  // Arrange
+  const broken = artifact({})
+  broken.asset.name = '../../../.zshrc'
+  const text = JSON.stringify({ schemaVersion: 1, name: 'rnote', artifacts: [broken] })
+
+  // Act
+  const error = pandaErrorOf(() => parseManifest(text, 'rnote'))
+
+  // Assert
+  expect(error.code).toBe('INVALID_MANIFEST')
+})

@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
 import { exec } from '../../core/exec.ts'
+import { movePath } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
 
 /** How long a running App gets to quit after it was asked, before it is sent SIGTERM. */
@@ -124,7 +125,8 @@ export function createMacSystem(paths: PandaPaths): MacSystem {
       // A folder chosen by the user (and by the tests) instead of the system Trash.
       if (paths.trashDir !== undefined) {
         await mkdir(paths.trashDir, { recursive: true })
-        await rename(target, await freeName(paths.trashDir, path.basename(target)))
+        // The folder may be on another volume, where a plain rename fails.
+        await movePath(target, await freeName(paths.trashDir, path.basename(target)))
         return
       }
       const result = await exec('/usr/bin/osascript', [

@@ -36,12 +36,13 @@ const ArtifactSchema = z.object({
   /** Where the archive is stored: one asset of one GitHub Release of the Registry. */
   asset: z.object({
     id: z.number().int(),
-    name: z.string(),
+    /** A plain file name: it is joined to a local folder when the archive is downloaded. */
+    name: z.string().regex(BIN_NAME_PATTERN),
     size: z.number().int().min(0),
     /** Hex SHA-256 of the archive file, checked after every download. */
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
     /** The git tag of the GitHub Release that holds the asset. */
-    tag: z.string(),
+    tag: z.string().regex(BIN_NAME_PATTERN),
   }),
 })
 

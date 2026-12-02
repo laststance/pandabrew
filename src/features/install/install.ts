@@ -365,15 +365,14 @@ async function placeArtifact(
   try {
     const staged = await fetchArtifact(context, name, artifact, work)
     for (const app of placement.apps) {
-      const wasRunning = await placeApp(
+      await placeApp(
         context,
         app,
         path.join(staged, app.name),
         work,
-        mayQuit,
+        { mayQuit, relaunch },
         options,
       )
-      if (wasRunning) relaunch.push(app.path)
       reporter.done(app.path)
     }
     for (const bin of placement.bins) {
@@ -382,6 +381,10 @@ async function placeArtifact(
     }
   } finally {
     await rm(work, { recursive: true, force: true })
+    // The promise made when asking to quit holds even when a later step failed.
+    for (const appPath of relaunch) {
+      if (await pathExists(appPath)) await system.launchApp(appPath)
+    }
   }
 
   await context.receipts.write({
@@ -397,7 +400,6 @@ async function placeArtifact(
     bins: placement.bins,
   })
   if (receipt !== undefined) await removeLeftovers(context, name, receipt, placement)
-  for (const appPath of relaunch) await system.launchApp(appPath)
 
   const warnings = pathWarnings(context, placement)
   for (const warning of warnings) reporter.warn(warning)
@@ -505,29 +507,31 @@ async function fetchArtifact(
 /**
  * Moves one unpacked App to its place, quitting and replacing the App that is there.
  *
- * @returns Whether the replaced App was running, so the caller can open the new one.
+ * A running App that was quit is added to `running.relaunch`, so the caller opens it again
+ * whether or not the rest of the Install succeeds.
  */
 async function placeApp(
   context: InstallContext,
   app: Placement['apps'][number],
   stagedApp: string,
   work: string,
-  mayQuit: Set<string>,
+  running: { mayQuit: Set<string>; relaunch: string[] },
   options: ForceOption,
-): Promise<boolean> {
+): Promise<void> {
   const { system, paths } = context
   if (!(await pathExists(app.path))) {
     await mkdir(paths.appDir, { recursive: true })
     await movePath(stagedApp, app.path)
-    return false
+    return
   }
 
   const pids = await system.runningPids(app.path)
   if (pids.length > 0) {
     // It was started while the download ran: ask now.
-    if (!mayQuit.has(app.path))
+    if (!running.mayQuit.has(app.path))
       await requireConsent(context.prompter, options.force, quitQuestion(app.name))
     await system.quitApp(app.path, pids)
+    running.relaunch.push(app.path)
   }
   // Keep the current App within reach until the new one is in place.
   const aside = path.join(work, 'replaced', app.name)
@@ -541,7 +545,6 @@ async function placeApp(
     throw error
   }
   await system.trash(aside)
-  return pids.length > 0
 }
 
 /** Moves one unpacked Bin into Pandabrew's folder and links it onto `PATH`. */
