@@ -449,3 +449,70 @@ test('registers an MCP server command that starts Pandabrew, never the npm packa
   expect(command).not.toMatch(/['"]/)
   expect(args.at(-1)).toBe('--mcp')
 })
+
+test('exits with 1 and says to update Pandabrew when the Manifest of an installed Package cannot be read', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  // A later Pandabrew published an Artifact with something this version does not know.
+  const manifest = JSON.parse(world.repo.files.get('packages/hello.json') ?? '') as {
+    artifacts: Record<string, unknown>[]
+  }
+  manifest.artifacts.push({ ...manifest.artifacts[0], version: '0.2.0', arch: 'arm64e' })
+  world.repo.files.set('packages/hello.json', JSON.stringify(manifest))
+
+  // Act
+  const result = await panda(world, ['upgrade', '--json'])
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    upgraded: [],
+    failed: [
+      {
+        name: 'hello',
+        code: 'INVALID_MANIFEST',
+        hint: 'It may have been written by a newer Pandabrew. Run `panda --update`.',
+      },
+    ],
+  })
+})
+
+test('exits with 1 and lists the Package under failed when an upgrade needs an answer nobody can give', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  const link = path.join(world.paths.binDir, 'hello')
+  await rm(link)
+  await writeFile(link, '#!/bin/sh\necho mine\n')
+  await writeFile(bin, '#!/bin/sh\necho two\n')
+  await world.publish([bin])
+
+  // Act
+  const result = await panda(world, ['upgrade', '--json'])
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    upgraded: [],
+    failed: [{ name: 'hello', code: 'NEEDS_FORCE' }],
+  })
+  expect(await readFile(link, 'utf8')).toBe('#!/bin/sh\necho mine\n')
+})
+
+test('passes the App folder check of doctor when the folder is not there yet but can be created', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+
+  // Act
+  const result = await panda(world, ['doctor', '--json'])
+
+  // Assert
+  const checks = (result.json() as { checks: { name: string; status: string }[] }).checks
+  expect(checks.find((check) => check.name === 'App folder')?.status).toBe('ok')
+  expect(result.code).toBe(0)
+})

@@ -70,7 +70,9 @@ export function registerPackageCommands(cli: PandaCli): void {
         }
         // A Package that could not be upgraded fails the command; the others are upgraded all the same.
         if (outcome.failed.length > 0) process.exitCode = 1
-        else if (outcome.upgraded.length === 0) runtime.reporter.success('Everything is up to date')
+        // Only when every installed Package was checked and has the latest Artifact.
+        else if (outcome.upgraded.length === 0 && outcome.skipped.length === 0)
+          runtime.reporter.success('Everything is up to date')
         return outcome
       }),
   })

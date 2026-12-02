@@ -174,7 +174,15 @@ export async function upgradePackages(
 
   const outcome: UpgradeOutcome = { upgraded: [], current: [], skipped: [], failed: [] }
   for (const check of checks) {
-    if (check.skipped !== undefined)
+    if (check.unreadable !== undefined) {
+      // Not a skip: the user has to do something (update Pandabrew), so the command must fail.
+      outcome.failed.push({
+        name: check.receipt.name,
+        code: check.unreadable.code,
+        message: check.unreadable.message,
+        hint: check.unreadable.hint,
+      })
+    } else if (check.skipped !== undefined)
       outcome.skipped.push({ name: check.receipt.name, reason: check.skipped })
     else if (check.latest === undefined) outcome.current.push(check.receipt.name)
     else {
@@ -218,7 +226,14 @@ export async function findOutdated(
   const outdated: OutdatedPackage[] = []
   const skipped: SkippedPackage[] = []
   for (const check of checks) {
-    if (check.skipped !== undefined)
+    if (check.unreadable !== undefined) {
+      // The hint says what to do about it (update Pandabrew), so it stays with the reason.
+      const { message, hint } = check.unreadable
+      skipped.push({
+        name: check.receipt.name,
+        reason: hint === undefined ? message : `${message} ${hint}`,
+      })
+    } else if (check.skipped !== undefined)
       skipped.push({ name: check.receipt.name, reason: check.skipped })
     else if (check.latest !== undefined) {
       outdated.push({
@@ -299,6 +314,8 @@ type UpdateCheck = {
   latest?: Artifact
   /** Why the Package could not be checked. */
   skipped?: string
+  /** The Manifest could not be read by this version: the error to report for the Package. */
+  unreadable?: PandaError
 }
 
 /** Reads the Receipts of the named Packages, or all of them. */
@@ -329,7 +346,7 @@ async function checkForUpdates(
       } catch (error) {
         // A Manifest this version cannot read concerns that Package only.
         if (error instanceof PandaError && error.code === 'INVALID_MANIFEST')
-          return { receipt, skipped: error.message }
+          return { receipt, unreadable: error }
         throw error
       }
       if (manifest === undefined)

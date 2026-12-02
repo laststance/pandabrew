@@ -1051,7 +1051,7 @@ test('upgrades the other Packages when one of them needs an answer nobody can gi
   expect((await world.receipts.read('bbb'))?.revision).toBe(0)
 })
 
-test('skips a Package whose Manifest this version cannot read and upgrades the rest', async () => {
+test('upgrades the rest and says to update Pandabrew when the Manifest of one Package cannot be read', async () => {
   // Arrange
   const world = await createWorld()
   for (const name of ['aaa', 'bbb']) {
@@ -1071,6 +1071,13 @@ test('skips a Package whose Manifest this version cannot read and upgrades the r
 
   // Assert
   expect(outcome.upgraded.map((entry) => entry.name)).toEqual(['bbb'])
-  expect(outcome.skipped.map((entry) => entry.name)).toEqual(['aaa'])
+  expect(outcome.failed.map((entry) => [entry.name, entry.code, entry.hint])).toEqual([
+    [
+      'aaa',
+      'INVALID_MANIFEST',
+      'It may have been written by a newer Pandabrew. Run `panda --update`.',
+    ],
+  ])
   expect(report.skipped.map((entry) => entry.name)).toEqual(['aaa'])
+  expect(report.skipped[0]?.reason.endsWith('Run `panda --update`.')).toBe(true)
 })
