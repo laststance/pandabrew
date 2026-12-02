@@ -376,3 +376,72 @@ test('refuses to delete a Release that carries the tag of the next Revision but 
   )
   expect(world.repo.releases.map((release) => release.name)).toEqual(['My own notes'])
 })
+
+test('withdraws its Release when the Manifest keeps changing, and says to run again', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  for (let conflict = 0; conflict < 3; conflict++) {
+    world.github.failNext(
+      { method: 'PUT', path: /\/contents\/packages\/hello\.json$/ },
+      409,
+      'conflict',
+    )
+  }
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(error.message).toBe('Another Publish of hello finished at the same time.')
+  expect(world.repo.releases).toEqual([])
+  expect(world.manifest('hello')).toBe(undefined)
+})
+
+test('leaves the Release of a Publish that finished meanwhile alone instead of taking it for a leftover', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  const other = await createWorld()
+  await other.publish([await makeApp(other.buildDir, 'Hello.app', { version: '1.0.0' })])
+  // Another Mac publishes hello 1.0.0 right after this one has read the Manifest.
+  world.github.beforeNext({ method: 'GET', path: /\/releases\/tags\/hello@1\.0\.0$/ }, () => {
+    world.repo.files.set('packages/hello.json', other.repo.files.get('packages/hello.json') ?? '')
+    world.repo.releases.push({
+      id: 901,
+      tag: 'hello@1.0.0',
+      name: 'hello 1.0.0',
+      body: '',
+      assets: [],
+    })
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(error.hint).toBe('Run the command again.')
+  expect(world.repo.releases.map((release) => release.id)).toEqual([901])
+})
+
+test("says that GitHub's rate limit is used up instead of blaming the token", async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.github.failNext(
+    { method: 'GET', path: /\/contents\/packages\/hello\.json$/ },
+    403,
+    'API rate limit exceeded',
+    { 'x-ratelimit-remaining': '0' },
+  )
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(error.message).toBe("GitHub's rate limit is used up.")
+  expect(error.hint).toBe('Wait a few minutes and try again.')
+})

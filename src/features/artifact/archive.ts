@@ -50,8 +50,9 @@ export async function createArchive(
   onProgress?: (packedBytes: number) => void,
 ): Promise<ArchiveInfo> {
   const args = ['-cf', '-']
-  // "-C <folder> <name>" stores each source by its file name alone.
-  for (const source of sources) args.push('-C', path.dirname(source), path.basename(source))
+  // "-C <folder> ./<name>" stores each source by its file name alone. The "./" keeps tar from
+  // reading a name as something else: "@name" would mean "the entries of that archive".
+  for (const source of sources) args.push('-C', path.dirname(source), `./${path.basename(source)}`)
   const tar = spawn(TAR, args, { stdio: ['ignore', 'pipe', 'pipe'] })
 
   const hash = createHash('sha256')

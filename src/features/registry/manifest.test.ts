@@ -416,3 +416,32 @@ test('rejects a Manifest whose archive name would be downloaded outside the work
   // Assert
   expect(error.code).toBe('INVALID_MANIFEST')
 })
+
+test('keeps the fields of a Manifest that this version does not know through a Publish', () => {
+  // Arrange
+  const text = JSON.stringify({
+    schemaVersion: 1,
+    name: 'rnote',
+    homepage: 'https://example.com/rnote',
+    artifacts: [{ ...artifact({}), notarized: true }],
+  })
+
+  // Act
+  const next = appendArtifact(
+    parseManifest(text, 'rnote'),
+    'rnote',
+    undefined,
+    artifact({ revision: 1 }),
+  )
+  const written = JSON.parse(serializeManifest(next)) as {
+    homepage: string
+    artifacts: { notarized?: boolean; revision: number }[]
+  }
+
+  // Assert
+  expect(written.homepage).toBe('https://example.com/rnote')
+  expect(written.artifacts.map((entry) => [entry.revision, entry.notarized])).toEqual([
+    [0, true],
+    [1, undefined],
+  ])
+})

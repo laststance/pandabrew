@@ -12,6 +12,8 @@ import {
   uninstallPackage,
   upgradePackages,
 } from '../src/features/install/install.ts'
+import { GitHubClient } from '../src/features/registry/github.ts'
+import { Registry } from '../src/features/registry/registry.ts'
 import { pandaErrorOf } from './support/errors.ts'
 import { machOHeader, makeApp, makeBin } from './support/fixtures.ts'
 import { REGISTRY, createWorld, fakePrompter } from './support/world.ts'
@@ -740,4 +742,192 @@ test('removes the work folder an interrupted Install left behind, but not one th
 
   // Assert
   expect(await readdir(world.paths.tmpDir)).toEqual(['install-recent'])
+})
+
+test('finds the archive by its tag and name when the Release was made again by hand', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'still here\n')
+  // A Release that was deleted and uploaded again gets new ids; the Manifest still holds the old one.
+  for (const release of world.repo.releases) {
+    for (const asset of release.assets) asset.id += 5000
+  }
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  expect(outcome.status).toBe('installed')
+  expect(await installedNote(world)).toBe('still here\n')
+})
+
+test('names the missing Release when the archive of an Artifact is gone from the Registry', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  world.repo.releases.length = 0
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext(), { name: 'hello' }, { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(error.message).toBe(
+    'The archive hello-1.0.0-universal.tar.zst is missing from panda-tester/registry.',
+  )
+  expect(error.hint).toBe(
+    'Its Release "hello@1.0.0" may have been deleted. Publish the Package again.',
+  )
+  expect(await pathExists(path.join(world.paths.appDir, 'Hello.app'))).toBe(false)
+})
+
+test('reports that GitHub cannot be reached instead of a bare network error', async () => {
+  // Arrange
+  const world = await createWorld()
+  const unreachable = new Registry(
+    REGISTRY,
+    new GitHubClient({ token: 'test-token', apiUrl: 'http://127.0.0.1:9' }),
+  )
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(
+      world.installContext({ registry: unreachable }),
+      { name: 'hello' },
+      {
+        force: false,
+      },
+    ),
+  )
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(error.message.startsWith('Could not reach GitHub: ')).toBe(true)
+  expect(error.hint).toBe('Check the network connection and try again.')
+})
+
+test('leaves a running App installed when nobody can be asked to quit it for an uninstall', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  world.system.running.add(installed)
+
+  // Act
+  const error = await pandaErrorOf(
+    uninstallPackage(world.installContext(), 'hello', { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('NEEDS_FORCE')
+  expect(error.message).toBe('Hello.app is running.')
+  expect(await pathExists(installed)).toBe(true)
+  expect(world.system.quit).toEqual([])
+})
+
+test('keeps a running App when the user answers no to quitting it for an uninstall', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  world.system.running.add(installed)
+  const prompter = fakePrompter(false)
+
+  // Act
+  const error = await pandaErrorOf(
+    uninstallPackage(world.installContext({ prompter }), 'hello', { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('CANCELLED')
+  expect(prompter.asked).toEqual(['Hello.app is running. Quit it to uninstall?'])
+  expect(await pathExists(installed)).toBe(true)
+  expect((await world.receipts.read('hello'))?.version).toBe('1.0.0')
+})
+
+test('quits a running App and uninstalls it when the user answers yes', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  world.system.running.add(installed)
+
+  // Act
+  await uninstallPackage(world.installContext({ prompter: fakePrompter(true) }), 'hello', {
+    force: false,
+  })
+
+  // Assert
+  expect(world.system.quit).toEqual([installed])
+  expect(await pathExists(installed)).toBe(false)
+  expect(await pathExists(path.join(world.paths.trashDir ?? '', 'Hello.app'))).toBe(true)
+})
+
+test('does not replace a command of the same name that Pandabrew did not install when nobody can be asked', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+  const own = await makeBin(world.paths.binDir, 'hello', '#!/bin/sh\necho mine\n')
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(world.installContext(), { name: 'hello' }, { force: false }),
+  )
+
+  // Assert
+  expect(error.code).toBe('NEEDS_FORCE')
+  expect(await readFile(own, 'utf8')).toBe('#!/bin/sh\necho mine\n')
+  expect(await world.receipts.read('hello')).toBe(undefined)
+})
+
+test('keeps a command of the same name when the user answers no to replacing it', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+  const own = await makeBin(world.paths.binDir, 'hello', '#!/bin/sh\necho mine\n')
+
+  // Act
+  const error = await pandaErrorOf(
+    installPackage(
+      world.installContext({ prompter: fakePrompter(false) }),
+      { name: 'hello' },
+      {
+        force: false,
+      },
+    ),
+  )
+
+  // Assert
+  expect(error.code).toBe('CANCELLED')
+  expect(await readFile(own, 'utf8')).toBe('#!/bin/sh\necho mine\n')
+})
+
+test('asks again when an App was started while its upgrade was downloading', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  const installed = path.join(world.paths.appDir, 'Hello.app')
+  // Not running when the questions are asked, running when the App is about to be replaced.
+  let asked = 0
+  world.system.runningPids = () => Promise.resolve(asked++ === 0 ? [] : [4242])
+  const prompter = fakePrompter(true)
+
+  // Act
+  const outcome = await upgradePackages(world.installContext({ prompter }), [], { force: false })
+
+  // Assert
+  expect(prompter.asked).toEqual([
+    'Hello.app is running. Quit it to continue? It is opened again afterwards.',
+  ])
+  expect(world.system.quit).toEqual([installed])
+  expect(world.system.launched).toEqual([installed])
+  expect(outcome.upgraded.map((entry) => entry.status)).toEqual(['upgraded'])
+  expect(await installedNote(world)).toBe('second\n')
 })

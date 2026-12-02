@@ -1,4 +1,14 @@
-import { chmod, lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 
 import { expect, test } from 'vite-plus/test'
@@ -163,8 +173,10 @@ test('refuses an Artifact that mixes an Apple silicon binary with an Intel one',
 test('gives two copies of the same App the same digest, whatever their timestamps', async () => {
   // Arrange
   const first = await makeApp(await tempDir('a'), 'Hello.app')
-  await new Promise((resolve) => setTimeout(resolve, 20))
   const second = await makeApp(await tempDir('b'), 'Hello.app')
+  const lastYear = new Date('2025-12-02T03:00:00Z')
+  await utimes(path.join(second, 'Contents', 'Info.plist'), lastYear, lastYear)
+  await utimes(second, lastYear, lastYear)
 
   // Act
   const digests = [await digestTree([first]), await digestTree([second])]
@@ -399,6 +411,64 @@ test('refuses to publish when no path is given', async () => {
 
   // Act
   const error = await pandaErrorOf(inspectSources(noPaths))
+
+  // Assert
+  expect(error.code).toBe('INVALID_INPUT')
+})
+
+test('packs an App whose name starts with @, which tar would read as an archive to include', async () => {
+  // Arrange
+  const app = await makeApp(await tempDir('build'), '@Hello.app')
+  const archive = path.join(await tempDir('archive'), 'hello.tar.zst')
+  const restored = await tempDir('restored')
+
+  // Act
+  await createArchive([app], archive)
+  const entries = await extractArchive(archive, restored)
+
+  // Assert
+  expect(entries).toEqual(['@Hello.app'])
+  expect(await readdir(path.join(restored, '@Hello.app', 'Contents'))).toEqual([
+    'Info.plist',
+    'MacOS',
+    'Resources',
+  ])
+})
+
+test('refuses to publish an App whose name starts with a dash', async () => {
+  // Arrange
+  const app = await makeApp(await tempDir(), '-Hello.app')
+
+  // Act
+  const error = await pandaErrorOf(inspectSources([app]))
+
+  // Assert
+  expect(error.code).toBe('INVALID_INPUT')
+  expect(error.message).toBe(
+    '"-Hello.app" starts with a dash or a dot; rename the App to publish it.',
+  )
+})
+
+test('refuses to publish an App whose name starts with a dot', async () => {
+  // Arrange
+  const app = await makeApp(await tempDir(), '.Hello.app')
+
+  // Act
+  const error = await pandaErrorOf(inspectSources([app]))
+
+  // Assert
+  expect(error.code).toBe('INVALID_INPUT')
+  expect(error.message).toBe(
+    '".Hello.app" starts with a dash or a dot; rename the App to publish it.',
+  )
+})
+
+test('refuses to publish a Bin whose name tar or a shell could read as something else', async () => {
+  // Arrange
+  const bin = await makeBin(await tempDir(), '-rf')
+
+  // Act
+  const error = await pandaErrorOf(inspectSources([bin]))
 
   // Assert
   expect(error.code).toBe('INVALID_INPUT')

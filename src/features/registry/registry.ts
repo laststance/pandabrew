@@ -156,6 +156,13 @@ export class Registry {
           { hint: 'Rename or delete that Release on GitHub, then publish again.' },
         )
       }
+      // The Manifest may have gained this Revision since it was read: then the Release
+      // holds a published Artifact and is no leftover.
+      const fresh = await this.#readManifestFile(input.name)
+      const published = fresh?.manifest.artifacts.some(
+        (other) => other.version === input.version && other.revision === revision,
+      )
+      if (published) throw publishedMeanwhile(input.name)
       await this.#github.deleteRelease(this.repo, leftover.id)
       await this.#github.deleteTag(this.repo, tag)
     }
@@ -238,13 +245,7 @@ export class Registry {
         await this.#github.deleteRelease(this.repo, releaseId)
         await this.#github.deleteTag(this.repo, artifact.asset.tag)
       }
-      throw new PandaError(
-        'CONFLICT',
-        `Another Publish of ${input.name} finished at the same time.`,
-        {
-          hint: 'Run the command again.',
-        },
-      )
+      throw publishedMeanwhile(input.name)
     }
   }
 
@@ -305,4 +306,11 @@ export class Registry {
     if (file === undefined) return undefined
     return { manifest: parseManifest(file.text, name), sha: file.sha }
   }
+}
+
+/** The error of a Publish that lost against another Publish of the same Package. */
+function publishedMeanwhile(name: string): PandaError {
+  return new PandaError('CONFLICT', `Another Publish of ${name} finished at the same time.`, {
+    hint: 'Run the command again.',
+  })
 }

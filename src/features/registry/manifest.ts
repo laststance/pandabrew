@@ -23,7 +23,8 @@ const TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+@-]*$/
 /** The file name of a Bin, which is also its command name: no path separator, no leading dot or dash. */
 export const BIN_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/
 
-const ArtifactSchema = z.object({
+// Loose objects: a field a later version adds survives a Publish made with this one.
+const ArtifactSchema = z.looseObject({
   version: z.string().regex(VERSION_PATTERN),
   revision: z.number().int().min(0),
   arch: z.enum(ARCHS),
@@ -48,7 +49,7 @@ const ArtifactSchema = z.object({
   }),
 })
 
-const ManifestSchema = z.object({
+const ManifestSchema = z.looseObject({
   schemaVersion: z.literal(1),
   name: z.string().regex(NAME_PATTERN).max(MAX_NAME_LENGTH),
   description: z.string().optional(),
@@ -57,6 +58,9 @@ const ManifestSchema = z.object({
 })
 
 /** One published archive of a Package, as recorded in its Manifest. */
+/** The keys of a Manifest that this version writes itself. */
+const KNOWN_MANIFEST_KEYS = new Set(['schemaVersion', 'name', 'description', 'artifacts'])
+
 export type Artifact = z.infer<typeof ArtifactSchema>
 /** The file in a Registry that describes one Package (`packages/<name>.json`). */
 export type Manifest = z.infer<typeof ManifestSchema>
@@ -305,12 +309,17 @@ export function appendArtifact(
   artifact: Artifact,
 ): Manifest {
   const text = description ?? manifest?.description
+  // Fields this version does not know are carried over as they are.
+  const unknown = Object.fromEntries(
+    Object.entries(manifest ?? {}).filter(([key]) => !KNOWN_MANIFEST_KEYS.has(key)),
+  )
   return {
     schemaVersion: 1,
     name: manifest?.name ?? name,
     // Keep the key out of the file when there is no description.
     ...(text === undefined || text === '' ? {} : { description: text }),
     artifacts: [...(manifest?.artifacts ?? []), artifact],
+    ...unknown,
   }
 }
 

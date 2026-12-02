@@ -55,8 +55,18 @@ export type FakeGitHub = {
   /** Returns a repository; throws when it does not exist. */
   repo(fullName: string): FakeRepo
   hasRepo(fullName: string): boolean
+  /**
+   * Runs an effect just before the next matching request is handled: what another client
+   * that changes the repository in between looks like.
+   */
+  beforeNext(match: { method: string; path: RegExp }, effect: () => void): void
   /** Makes the next request that matches answer with an error status instead of being handled. */
-  failNext(match: { method: string; path: RegExp }, status: number, message?: string): void
+  failNext(
+    match: { method: string; path: RegExp },
+    status: number,
+    message?: string,
+    headers?: Record<string, string>,
+  ): void
 }
 
 const TOKEN = 'test-token'
@@ -74,7 +84,14 @@ const LOGIN = 'panda-tester'
 export async function startFakeGitHub(): Promise<FakeGitHub> {
   const repos = new Map<string, FakeRepo>()
   const requests: FakeRequest[] = []
-  const failures: { method: string; path: RegExp; status: number; message: string }[] = []
+  const effects: { method: string; path: RegExp; run: () => void }[] = []
+  const failures: {
+    method: string
+    path: RegExp
+    status: number
+    message: string
+    headers: Record<string, string>
+  }[] = []
   let nextId = 1000
 
   const server = http.createServer((request, response) => {
@@ -126,12 +143,22 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
     if (request.headers.authorization !== `Bearer ${TOKEN}`)
       return json(response, 401, { message: 'Bad credentials' })
 
+    const effect = effects.findIndex(
+      (entry) => entry.method === method && entry.path.test(pathname),
+    )
+    if (effect !== -1) effects.splice(effect, 1)[0]?.run()
+
     const failure = failures.findIndex(
       (entry) => entry.method === method && entry.path.test(pathname),
     )
     if (failure !== -1) {
       const [entry] = failures.splice(failure, 1)
-      return json(response, entry?.status ?? 500, { message: entry?.message ?? 'Injected failure' })
+      response.writeHead(entry?.status ?? 500, {
+        'content-type': 'application/json',
+        ...entry?.headers,
+      })
+      response.end(JSON.stringify({ message: entry?.message ?? 'Injected failure' }))
+      return
     }
 
     if (method === 'GET' && pathname === '/user') return json(response, 200, { login: LOGIN })
@@ -379,8 +406,11 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
       return repo
     },
     hasRepo: (fullName) => repos.has(fullName.toLowerCase()),
-    failNext(match, status, message = 'Injected failure') {
-      failures.push({ ...match, status, message })
+    beforeNext(match, effect) {
+      effects.push({ ...match, run: effect })
+    },
+    failNext(match, status, message = 'Injected failure', headers = {}) {
+      failures.push({ ...match, status, message, headers })
     },
   }
 }
