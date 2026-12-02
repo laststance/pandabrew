@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Pandabrew: the face of a panda with a bamboo sprout on its head</title>
+  <!-- a white edge under the dark shapes, so the logo also reads on a dark background -->
+  <g fill="#FFFFFF" stroke="#FFFFFF">
+    <circle cx="126" cy="196" r="62" stroke-width="16"/>
+    <circle cx="386" cy="196" r="62" stroke-width="16"/>
+    <ellipse cx="256" cy="304" rx="186" ry="162" stroke-width="32"/>
+  </g>
+  <!-- sprout -->
+  <path d="M256 150V92" fill="none" stroke="#3E8E41" stroke-width="12" stroke-linecap="round"/>
+  <path d="M256 104c-44 6-76-14-88-52 42-6 76 12 88 52z" fill="#6DBE5A"/>
+  <path d="M256 104c44 6 76-14 88-52-42-6-76 12-88 52z" fill="#6DBE5A"/>
+  <!-- ears -->
+  <circle cx="126" cy="196" r="62" fill="#1F2421"/>
+  <circle cx="386" cy="196" r="62" fill="#1F2421"/>
+  <!-- head -->
+  <ellipse cx="256" cy="304" rx="186" ry="162" fill="#FFFFFF" stroke="#1F2421" stroke-width="16"/>
+  <!-- eye patches -->
+  <ellipse cx="180" cy="292" rx="46" ry="58" transform="rotate(-20 180 292)" fill="#1F2421"/>
+  <ellipse cx="332" cy="292" rx="46" ry="58" transform="rotate(20 332 292)" fill="#1F2421"/>
+  <!-- eyes -->
+  <circle cx="188" cy="286" r="17" fill="#FFFFFF"/>
+  <circle cx="324" cy="286" r="17" fill="#FFFFFF"/>
+  <circle cx="191" cy="288" r="9" fill="#1F2421"/>
+  <circle cx="321" cy="288" r="9" fill="#1F2421"/>
+  <!-- nose and mouth -->
+  <ellipse cx="256" cy="352" rx="20" ry="14" fill="#1F2421"/>
+  <path d="M228 378q14 18 28 0q14 18 28 0" fill="none" stroke="#1F2421" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- blush -->
+  <ellipse cx="128" cy="368" rx="26" ry="15" fill="#FFB3C1"/>
+  <ellipse cx="384" cy="368" rx="26" ry="15" fill="#FFB3C1"/>
+</svg>

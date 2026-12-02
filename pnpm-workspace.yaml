@@ -1,0 +1,12 @@
+packages:
+  - .
+  - website
+
+# Refuse releases younger than 7 days: most malicious releases are found and removed within their first days.
+minimumReleaseAge: 10080
+
+# pnpm blocks install scripts by default; allow only what has been checked.
+allowBuilds:
+  esbuild: false
+  fallow: false
+  skills: false

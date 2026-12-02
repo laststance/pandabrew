@@ -1,0 +1,62 @@
+---
+title: Publishing
+description: How panda publish turns a finished build into an Artifact, and how names, Versions and Revisions are chosen.
+---
+
+`panda publish` adds a locally built **Artifact** to your Registry. Pandabrew never builds anything: you give it the output of your own build.
+
+```sh
+panda publish release/mac-arm64/Rnote.app
+```
+
+## What can be published
+
+- An **App**: a folder whose name ends in `.app`.
+- A **Bin**: an executable file, installed as a command of the same name.
+
+One Package can hold any number of both:
+
+```sh
+panda publish STRATA.app target/release/strata --name strata
+```
+
+## Name
+
+Without `--name`, the Package is named after the first App, or the first Bin when there is no App: `Rnote.app` becomes `rnote`, `Finder Menu.app` becomes `finder-menu`. A name is lower-case letters, digits and single hyphens.
+
+A name the Registry does not know yet creates a new Package.
+
+## Version and Revision
+
+- With an App, the **Version** is its `CFBundleShortVersionString`. `--version` overrides it.
+- A Package without an App needs `--version` the first time. After that, leaving it out keeps the Version.
+- Publishing a Version that already exists raises the **Revision**: `1.0.0`, then `1.0.0_1`, then `1.0.0_2`. You do not have to bump the Version to ship a rebuild.
+- If the files are exactly those of the latest Artifact, nothing is published.
+
+The latest Artifact of a Package is the one published last, not the one with the highest Version. If you publish `1.9.0` after `2.0.0`, then `1.9.0` is what `panda install` and `panda upgrade` deliver.
+
+## Architecture
+
+Pandabrew reads the architecture from the main executables: `arm64`, `x64`, or `universal` when every binary supports both (or the Package holds only scripts). `panda install` refuses an Artifact that cannot run on the Mac.
+
+## Options
+
+| Option                | Meaning                                                         |
+| --------------------- | --------------------------------------------------------------- |
+| `--name`, `-n`        | Package name                                                    |
+| `--version`           | Version of this build                                           |
+| `--description`, `-d` | One line shown by `panda search`; kept until you change it      |
+| `--dry-run`           | Show the name, Version, architecture and size without uploading |
+| `--force`, `-f`       | Do not ask when an App or Bin of the Package is left out        |
+
+## Publishing from /Applications
+
+When you publish an App straight from the folder Pandabrew installs to, for example `panda publish /Applications/Rnote.app`, this Mac records the Package as installed. A later `panda install rnote` then has nothing to replace.
+
+## If a Publish is interrupted
+
+The Manifest is written last. Until then no other Mac can see the new build, so an interrupted upload leaves nothing half-published; run the command again.
+
+## Leaving something out
+
+A Package is whatever its latest Artifact holds. If you publish `strata` once with `STRATA.app` and the `strata` command and later with the command alone, the App is no longer part of the Package, and `panda upgrade` moves it to the Trash on every Mac. Pandabrew names what a Publish leaves out, also in `--dry-run`, and asks before it goes ahead. In a script it stops with `NEEDS_FORCE` until you pass `--force`.

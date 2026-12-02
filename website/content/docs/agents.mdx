@@ -1,0 +1,74 @@
+---
+title: For AI agents
+description: How a coding agent uses panda - structured output, the skill, and the MCP server.
+---
+
+A coding agent uses the same commands as you do. When the output of `panda` is not a terminal, it prints the result as data and asks no questions.
+
+## Teach your agent the commands
+
+```sh
+panda skills add
+```
+
+installs a skill for the agents on this Mac (Claude Code, Cursor, Codex and others). After that, "publish the app I just built with panda" is enough.
+
+To use `panda` as an MCP server instead:
+
+```sh
+panda mcp add
+```
+
+## Structured output
+
+```sh
+panda list --json
+```
+
+```json
+{
+  "packages": [
+    {
+      "name": "rnote",
+      "version": "1.0.0",
+      "revision": 1,
+      "artifact": "1.0.0_1",
+      "apps": ["/Applications/Rnote.app"],
+      "bins": [],
+      "registry": "you/my-apps",
+      "installedAt": "2026-12-01T20:32:30.631Z"
+    }
+  ]
+}
+```
+
+Wherever a result names an Artifact it carries the same three fields: `version`, `revision`, and `artifact`, the two written together the way `panda install rnote@1.0.0_1` takes them. `search`, `info` and `outdated` nest them under `latest` and `installed`.
+
+Without `--json`, piped output is [TOON](https://github.com/toon-format/toon), a compact format that costs fewer tokens. `--format` selects `json`, `yaml`, `md` or `jsonl`.
+
+## Errors
+
+```json
+{
+  "code": "NEEDS_FORCE",
+  "message": "/Applications/Rnote.app already exists and was not installed by Pandabrew.",
+  "hint": "Run the command again with --force to go ahead."
+}
+```
+
+The exit code is 1. The codes are listed under [Commands](/docs/commands#errors).
+
+## Questions need --force
+
+An agent cannot answer "Replace it?". Where a person would be asked, the command stops with `NEEDS_FORCE`; `panda upgrade` still upgrades the other Packages, lists this one under `failed` and exits with 1. Pass `--force` only when the user has agreed to what it does: replace a file Pandabrew did not install, or quit a running app. `--force` also ends an app that does not quit, which can lose unsaved work; quitting the app first and running the command again is the safe way.
+
+## Discovering the commands
+
+```sh
+panda --llms          # every command, as Markdown
+panda install --schema  # arguments and options of one command, as JSON Schema
+```
+
+## These docs
+
+Every page of this site is available as Markdown: add `.md` to its address, or read [`/llms.txt`](/llms.txt) for the list and [`/llms-full.txt`](/llms-full.txt) for everything at once.

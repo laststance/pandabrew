@@ -1,0 +1,65 @@
+{
+  "name": "pandabrew",
+  "version": "0.1.0",
+  "description": "Homebrew-style installs for the apps and tools you build yourself, served from your own private GitHub repository.",
+  "keywords": [
+    "cli",
+    "github-releases",
+    "homebrew",
+    "installer",
+    "macos",
+    "package-manager",
+    "private-registry"
+  ],
+  "homepage": "https://pandabrew.laststance.io",
+  "bugs": {
+    "url": "https://github.com/laststance/pandabrew/issues"
+  },
+  "license": "MIT",
+  "author": "Laststance.io (https://github.com/laststance)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/laststance/pandabrew.git"
+  },
+  "bin": {
+    "panda": "dist/bin.mjs",
+    "pandabrew": "dist/bin.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "dev": "node src/bin.ts",
+    "build": "vp pack",
+    "build:binary": "incur build ./src/bin.ts --name panda --output dist-bin --target darwin-arm64 --target darwin-x64",
+    "lint": "vp check && fallow",
+    "fix": "vp check --fix",
+    "typecheck": "tsc --noEmit && pnpm --filter pandabrew-website types:check",
+    "test": "vp test run",
+    "test:watch": "vp test",
+    "site": "pnpm --filter pandabrew-website dev",
+    "site:build": "pnpm --filter pandabrew-website build",
+    "prepack": "pnpm build"
+  },
+  "devDependencies": {
+    "@clack/prompts": "1.9.0",
+    "@types/node": "24.19.2",
+    "fallow": "3.48.0",
+    "incur": "0.10.0",
+    "release-it": "21.1.3",
+    "typescript": "7.0.2",
+    "vite-plus": "1.8.0",
+    "zod": "4.6.7"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975"
+}

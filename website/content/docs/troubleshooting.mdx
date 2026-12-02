@@ -1,0 +1,48 @@
+---
+title: Troubleshooting
+description: What the common errors mean and how to fix them.
+---
+
+Start with:
+
+```sh
+panda doctor
+```
+
+It checks the GitHub token, the Registry and the folders Pandabrew installs to, and says what is wrong with each.
+
+## No GitHub token found
+
+Pandabrew uses the token of the GitHub CLI. Run `gh auth login`, or set `PANDABREW_GITHUB_TOKEN`. If GitHub rejected the token, it has expired: log in again.
+
+## The Registry does not exist, or the token cannot see it
+
+GitHub answers "not found" for a private repository the token has no access to. Check the spelling with `panda registry show`, and check that the account `panda doctor` names can open the repository in the browser. A fine-grained token needs access to that repository.
+
+## GitHub refused the request while publishing
+
+The token can read the Registry but not write to it. A classic token needs the `repo` scope; a fine-grained token needs **Contents: read and write**.
+
+## "… already exists and was not installed by Pandabrew"
+
+Something with the same name is in `/Applications` or on your `PATH`, and Pandabrew has no Receipt for it. In a terminal it asks before replacing it; in a script, add `--force`. The file that is replaced goes to the Trash.
+
+## "… is published for arm64 only; this Mac is x64"
+
+The Artifacts were built on an Apple silicon Mac and cannot run on an Intel one. Build and publish on a Mac of the other kind, or build a universal binary.
+
+## The download does not match its checksum
+
+The download was damaged on the way, or the Release asset was replaced on GitHub after it was published. Try again; if it keeps failing, publish the Package again.
+
+## A command is "not found" after installing a Bin
+
+`~/.local/bin` is not on your `PATH`. Add it in your shell's configuration, for example `fish_add_path ~/.local/bin` or `export PATH="$HOME/.local/bin:$PATH"`.
+
+## `panda` runs Panda CSS
+
+Panda CSS also installs a command called `panda` inside projects that use it. In such a project, use `pandabrew`, which is the same command.
+
+## Still stuck
+
+Open an issue at [github.com/laststance/pandabrew](https://github.com/laststance/pandabrew/issues) with the output of `panda doctor --json`.

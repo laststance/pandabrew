@@ -1,0 +1,51 @@
+---
+title: Registry
+description: The GitHub repository that holds your Packages, and how Pandabrew reads and writes it.
+---
+
+A **Registry** is a GitHub repository that you register with Pandabrew as the one source of your Packages. It is an ordinary repository: you can read it in the browser, clone it, back it up, and give other people access through GitHub.
+
+## What is stored where
+
+```
+you/my-apps
+├── packages/
+│   ├── rnote.json        the Manifest of the Package rnote
+│   └── strata.json
+└── Releases
+    ├── rnote@1.0.0_1     asset: rnote-1.0.0_1-arm64.tar.zst
+    ├── rnote@1.0.0       asset: rnote-1.0.0-arm64.tar.zst
+    └── strata@0.1.0      asset: strata-0.1.0-arm64.tar.zst
+```
+
+- The **Manifest** of a Package is one JSON file in `packages/`. It lists every published Artifact with its Version, architecture and checksum. See [Manifest](/docs/manifest).
+- An **Artifact** is the archive of one build. It is an asset of a GitHub Release, never a file in git: GitHub rejects files over 100 MB in a repository, and a single Electron app is larger than that. A Release asset can be up to 2 GB.
+
+Pandabrew never clones the Registry. It reads and writes it through GitHub's API, so there is no local copy to keep in step and no `update` command.
+
+## Create or register
+
+```sh
+panda registry init you/my-apps   # create a private repository and register it
+panda registry set you/my-apps    # register a repository that exists
+panda registry show               # which one is registered
+```
+
+`set` also accepts the web address or the SSH address of the repository. One Registry is registered per Mac; registering another one replaces it. Packages that are already installed stay installed.
+
+## Access
+
+Pandabrew looks for a GitHub token in this order:
+
+1. `PANDABREW_GITHUB_TOKEN`
+2. `GH_TOKEN`
+3. `GITHUB_TOKEN`
+4. the GitHub CLI (`gh auth token`)
+
+Installing needs read access to the Registry; publishing needs write access. A fine-grained token needs **Contents: read and write** for the repository.
+
+A Registry is meant to be private. A public repository works too, and then anyone can download its Artifacts; `panda registry set` and `panda doctor` point that out.
+
+## Removing things
+
+There is no `unpublish` command. To remove a build, delete its Release on GitHub and remove its entry from the Manifest; to remove a Package, delete its Releases and its Manifest file.

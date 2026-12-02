@@ -1,0 +1,84 @@
+---
+title: Commands
+description: Every panda command, its arguments and its options.
+---
+
+`panda` and `pandabrew` are the same command. `panda <command> --help` shows the same information in the terminal.
+
+## Registry
+
+| Command                            | What it does                                                       |
+| ---------------------------------- | ------------------------------------------------------------------ |
+| `panda registry set <owner/repo>`  | Register an existing GitHub repository as the Registry of this Mac |
+| `panda registry init <owner/repo>` | Create a private repository and register it                        |
+| `panda registry show`              | Show the registered Registry                                       |
+
+## Publishing
+
+| Command                   | What it does                                         |
+| ------------------------- | ---------------------------------------------------- |
+| `panda publish <path...>` | Publish Apps and Bins as a new Artifact of a Package |
+
+Options: `--name`/`-n`, `--version`, `--description`/`-d`, `--dry-run`, `--force`/`-f`. See [Publishing](/docs/publishing).
+
+## Installing
+
+| Command                                | What it does                                                                          |
+| -------------------------------------- | ------------------------------------------------------------------------------------- |
+| `panda install <package[@version]>...` | Install Packages                                                                      |
+| `panda upgrade [package...]`           | Move installed Packages to the Artifact published last; all of them without arguments |
+| `panda uninstall <package>...`         | Remove installed Packages. Aliases: `rm`, `remove`                                    |
+
+Option: `--force`/`-f`. See [Installing](/docs/installing).
+
+## Looking around
+
+| Command                | What it does                                                        |
+| ---------------------- | ------------------------------------------------------------------- |
+| `panda list`           | Packages installed on this Mac. Alias: `ls`                         |
+| `panda search [query]` | Packages in the Registry; all of them without a query               |
+| `panda info <package>` | Description, contents and every published Artifact of a Package     |
+| `panda outdated`       | Installed Packages that have a newer Artifact                       |
+| `panda doctor`         | Check the token, the Registry and the folders Pandabrew installs to |
+
+## Built in
+
+| Command                               | What it does                                            |
+| ------------------------------------- | ------------------------------------------------------- |
+| `panda --update`                      | Update the CLI itself                                   |
+| `panda completions <bash\|zsh\|fish>` | Print a shell completion script                         |
+| `panda skills add`                    | Install a skill that teaches coding agents the commands |
+| `panda mcp add`                       | Register `panda` as an MCP server                       |
+| `panda --version`                     | Print the version                                       |
+
+## Output
+
+In a terminal Pandabrew prints progress and a summary for people. When its output is piped, it prints the result as structured data instead. Every command takes:
+
+| Option                                   | Meaning                      |
+| ---------------------------------------- | ---------------------------- |
+| `--json`                                 | The result as JSON           |
+| `--format <toon\|json\|yaml\|md\|jsonl>` | The result in another format |
+
+## Errors
+
+A failed command exits with code 1 (130 when you answered "no" or pressed Ctrl-C) and reports a code. `panda doctor` exits with 1 when one of its checks fails, and still prints every check.
+
+| Code                   | Meaning                                                                     |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `NO_REGISTRY`          | No Registry is registered on this Mac                                       |
+| `NO_TOKEN`             | No GitHub token was found, or GitHub rejected it                            |
+| `REGISTRY_NOT_FOUND`   | The repository does not exist or the token cannot see it                    |
+| `PACKAGE_NOT_FOUND`    | The Registry has no such Package                                            |
+| `VERSION_NOT_FOUND`    | The Package has no such Version or Revision                                 |
+| `ARCH_MISMATCH`        | Every matching Artifact is built for the other architecture                 |
+| `NEEDS_FORCE`          | A question could not be asked; run again with `--force`                     |
+| `CONFLICT`             | A file belongs to another Package, or the Registry changed during a Publish |
+| `CHECKSUM_MISMATCH`    | A download does not match the checksum in the Manifest                      |
+| `NOT_INSTALLED`        | The Package is not installed                                                |
+| `INVALID_INPUT`        | A path, name or Version cannot be used                                      |
+| `GITHUB_ERROR`         | GitHub could not be reached or refused the request                          |
+| `INVALID_MANIFEST`     | A Manifest in the Registry is not valid JSON or breaks the format           |
+| `SYSTEM_ERROR`         | macOS refused something: a file could not be moved, an App did not quit     |
+| `CANCELLED`            | You answered "no" to a question or pressed Ctrl-C                           |
+| `UNSUPPORTED_PLATFORM` | Pandabrew runs on macOS only                                                |
