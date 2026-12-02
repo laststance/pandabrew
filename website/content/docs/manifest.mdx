@@ -24,7 +24,7 @@ The **Manifest** of a Package is the file `packages/<name>.json` in the Registry
         "name": "rnote-1.0.0-arm64.tar.zst",
         "size": 106917861,
         "sha256": "cd20699484352196f984b0498034a5aaddd9232711039b393d18d9594eec9235",
-        "tag": "rnote-1.0.0"
+        "tag": "rnote@1.0.0"
       }
     }
   ]
@@ -53,7 +53,7 @@ Each Artifact:
 | `asset.id`                   | The id of the GitHub Release asset                                                                                                               |
 | `asset.name`                 | `<name>-<version>[_<revision>]-<arch>.tar.zst`                                                                                                   |
 | `asset.size`, `asset.sha256` | Size and SHA-256 of the archive, checked after every download                                                                                    |
-| `asset.tag`                  | The git tag of the Release: `<name>-<version>[_<revision>]`                                                                                      |
+| `asset.tag`                  | The git tag of the Release: `<name>@<version>[_<revision>]`                                                                                      |
 
 ## The archive
 

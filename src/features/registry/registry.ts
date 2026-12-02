@@ -144,14 +144,25 @@ export class Registry {
     const tag = releaseTag(input.name, input.version, revision)
     const shown = formatVersion(input.version, revision)
 
-    // Leftovers of an interrupted Publish: nothing refers to them.
+    // What an interrupted Publish of this Revision left behind: nothing refers to it.
+    const title = `${input.name} ${shown}`
     const leftover = await this.#github.getReleaseByTag(this.repo, tag)
-    if (leftover !== undefined) await this.#github.deleteRelease(this.repo, leftover.id)
-    await this.#github.deleteTag(this.repo, tag)
+    if (leftover !== undefined) {
+      // Only a Release that a Publish of this Package made is ours to delete.
+      if (leftover.name !== title) {
+        throw new PandaError(
+          'CONFLICT',
+          `The Release "${leftover.name}" already uses the tag ${tag} in ${this.repo}, and no Publish of ${input.name} made it.`,
+          { hint: 'Rename or delete that Release on GitHub, then publish again.' },
+        )
+      }
+      await this.#github.deleteRelease(this.repo, leftover.id)
+      await this.#github.deleteTag(this.repo, tag)
+    }
 
     const release = await this.#github.createRelease(this.repo, {
       tag,
-      name: `${input.name} ${shown}`,
+      name: title,
       body: [
         `Pandabrew Artifact of \`${input.name}\` ${shown} (${input.arch}).`,
         '',

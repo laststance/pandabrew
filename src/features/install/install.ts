@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises'
 import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
-import { isLinkTo, movePath, pathExists } from '../../core/fs.ts'
+import { isLinkTo, movePath, pathExists, removeStaleWork } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
 import { requireConsent } from '../../core/prompter.ts'
 import type { Prompter } from '../../core/prompter.ts'
@@ -322,6 +322,16 @@ type Placement = {
   bins: Receipt['bins']
 }
 
+/** What placing the Apps of one Artifact has to remember from one App to the next. */
+type Placing = {
+  /** Paths of the running Apps the user agreed to quit. */
+  mayQuit: Set<string>
+  /** Paths of the Apps that were quit and must be opened again. */
+  relaunch: string[]
+  /** Things that went wrong without stopping the Install. */
+  warnings: string[]
+}
+
 /**
  * Downloads an Artifact and puts its Apps and Bins in place, replacing what the Package had before.
  *
@@ -360,19 +370,13 @@ async function placeArtifact(
   const mayQuit = await askBeforePlacing(context, name, placement, receipt, options)
 
   await mkdir(paths.tmpDir, { recursive: true })
+  await removeStaleWork(paths.tmpDir, context.now())
   const work = await mkdtemp(path.join(paths.tmpDir, 'install-'))
-  const relaunch: string[] = []
+  const placing: Placing = { mayQuit, relaunch: [], warnings: [] }
   try {
     const staged = await fetchArtifact(context, name, artifact, work)
     for (const app of placement.apps) {
-      await placeApp(
-        context,
-        app,
-        path.join(staged, app.name),
-        work,
-        { mayQuit, relaunch },
-        options,
-      )
+      await placeApp(context, app, path.join(staged, app.name), placing, options)
       reporter.done(app.path)
     }
     for (const bin of placement.bins) {
@@ -382,7 +386,7 @@ async function placeArtifact(
   } finally {
     await rm(work, { recursive: true, force: true })
     // The promise made when asking to quit holds even when a later step failed.
-    for (const appPath of relaunch) {
+    for (const appPath of placing.relaunch) {
       if (await pathExists(appPath)) await system.launchApp(appPath)
     }
   }
@@ -401,7 +405,7 @@ async function placeArtifact(
   })
   if (receipt !== undefined) await removeLeftovers(context, name, receipt, placement)
 
-  const warnings = pathWarnings(context, placement)
+  const warnings = [...placing.warnings, ...pathWarnings(context, placement)]
   for (const warning of warnings) reporter.warn(warning)
   reporter.success(
     status === 'upgraded' ? `${name} upgraded to ${shown}` : `${name} ${shown} installed`,
@@ -438,28 +442,38 @@ async function askBeforePlacing(
   const others = (await context.receipts.list()).filter((other) => other.name !== name)
   const mayQuit = new Set<string>()
 
-  /** Settles who owns one target; tells whether something is there to replace. */
-  const claim = async (target: string, owns: (candidate: Receipt) => boolean): Promise<boolean> => {
+  /**
+   * Settles who owns one target; tells whether something is there to replace.
+   * `ours` says that what is there was put there by this Package.
+   */
+  const claim = async (
+    target: string,
+    owns: (candidate: Receipt) => boolean,
+    ours: boolean,
+  ): Promise<boolean> => {
     const owner = others.find(owns)
     if (owner !== undefined) throw ownedByOther(target, owner.name)
     if (!(await pathExists(target))) return false
-    // No Receipt of this Package names it: it is the user's, so ask.
-    const ours = receipt !== undefined && owns(receipt)
+    // What this Package did not put there is the user's, so ask.
     if (!ours) await requireConsent(context.prompter, options.force, replaceQuestion(target))
     return true
   }
 
   for (const app of placement.apps) {
-    const exists = await claim(app.path, (candidate) =>
-      candidate.apps.some((owned) => owned.path === app.path),
-    )
+    const owns = (candidate: Receipt): boolean =>
+      candidate.apps.some((owned) => owned.path === app.path)
+    const exists = await claim(app.path, owns, receipt !== undefined && owns(receipt))
     if (exists && (await context.system.runningPids(app.path)).length > 0) {
       await requireConsent(context.prompter, options.force, quitQuestion(app.name))
       mayQuit.add(app.path)
     }
   }
   for (const bin of placement.bins) {
-    await claim(bin.path, (candidate) => candidate.bins.some((owned) => owned.path === bin.path))
+    await claim(
+      bin.path,
+      (candidate) => candidate.bins.some((owned) => owned.path === bin.path),
+      await isOwnLink(receipt, bin.path),
+    )
   }
   return mayQuit
 }
@@ -507,15 +521,18 @@ async function fetchArtifact(
 /**
  * Moves one unpacked App to its place, quitting and replacing the App that is there.
  *
- * A running App that was quit is added to `running.relaunch`, so the caller opens it again
- * whether or not the rest of the Install succeeds.
+ * A running App that was quit is added to `placing.relaunch`, so the caller opens it again
+ * whether or not the rest of the Install succeeds. The App that is replaced never passes
+ * through the work folder: it waits in `paths.replacedDir` and leaves it only for the Trash.
+ *
+ * @throws PandaError `SYSTEM_ERROR` when the new App cannot be put in place; the message
+ *   says where the current one is when it could not be put back either.
  */
 async function placeApp(
   context: InstallContext,
   app: Placement['apps'][number],
   stagedApp: string,
-  work: string,
-  running: { mayQuit: Set<string>; relaunch: string[] },
+  placing: Placing,
   options: ForceOption,
 ): Promise<void> {
   const { system, paths } = context
@@ -528,23 +545,39 @@ async function placeApp(
   const pids = await system.runningPids(app.path)
   if (pids.length > 0) {
     // It was started while the download ran: ask now.
-    if (!running.mayQuit.has(app.path))
+    if (!placing.mayQuit.has(app.path))
       await requireConsent(context.prompter, options.force, quitQuestion(app.name))
     await system.quitApp(app.path, pids)
-    running.relaunch.push(app.path)
+    placing.relaunch.push(app.path)
   }
   // Keep the current App within reach until the new one is in place.
-  const aside = path.join(work, 'replaced', app.name)
-  await mkdir(path.dirname(aside), { recursive: true })
+  await mkdir(paths.replacedDir, { recursive: true })
+  const holder = await mkdtemp(path.join(paths.replacedDir, 'app-'))
+  const aside = path.join(holder, app.name)
   await movePath(app.path, aside)
   try {
     await movePath(stagedApp, app.path)
   } catch (error) {
-    // Put the old App back; if even that fails, at least leave it in the Trash.
-    await movePath(aside, app.path).catch(() => system.trash(aside).catch(() => {}))
+    // Put the current App back. If even that fails it stays aside, and the error says where.
+    await movePath(aside, app.path).catch(() => {
+      throw new PandaError(
+        'SYSTEM_ERROR',
+        `${app.name} could not be replaced, and the one that was there could not be put back.`,
+        { hint: `It is kept at ${aside}. Move it back to ${paths.appDir} yourself.`, cause: error },
+      )
+    })
+    await rm(holder, { recursive: true, force: true })
     throw error
   }
-  await system.trash(aside)
+  try {
+    await system.trash(aside)
+    await rm(holder, { recursive: true, force: true })
+  } catch {
+    // The new App is in place, so the Install goes on; the replaced App stays where it can be found.
+    placing.warnings.push(
+      `${app.name} could not be moved to the Trash; the one that was replaced is kept at ${aside}`,
+    )
+  }
 }
 
 /** Moves one unpacked Bin into Pandabrew's folder and links it onto `PATH`. */
@@ -559,7 +592,7 @@ async function placeBin(
   await movePath(stagedBin, bin.target)
   await mkdir(context.paths.binDir, { recursive: true })
   // A file that is not our link was agreed to be replaced: keep it recoverable.
-  const ours = receipt?.bins.some((installed) => installed.path === bin.path) ?? false
+  const ours = await isOwnLink(receipt, bin.path)
   if (!ours && (await pathExists(bin.path))) await context.system.trash(bin.path)
   // Create the link beside its final place and rename it: the command never disappears.
   const temporary = `${bin.path}.pandabrew-${process.pid}`
@@ -615,9 +648,26 @@ function isSameArtifact(receipt: Receipt, artifact: Artifact): boolean {
 async function isIntact(receipt: Receipt): Promise<boolean> {
   const present = await Promise.all([
     ...receipt.apps.map((app) => pathExists(app.path)),
-    ...receipt.bins.map((bin) => isLinkTo(bin.path, bin.target)),
+    // The link alone is not the command: the file it points at must be there too.
+    ...receipt.bins.map(
+      async (bin) => (await isLinkTo(bin.path, bin.target)) && (await pathExists(bin.target)),
+    ),
   ])
   return present.every(Boolean)
+}
+
+/**
+ * Tells whether the file at a Bin path still is the link Pandabrew made there.
+ *
+ * A Receipt that names the path is not enough: the user may have put a file of their own
+ * in its place since, and that file must not be replaced without a question.
+ *
+ * @param receipt - The Receipt of the Package being installed, if it has one.
+ * @param binPath - The path of the link in the Bin folder.
+ */
+async function isOwnLink(receipt: Receipt | undefined, binPath: string): Promise<boolean> {
+  const recorded = receipt?.bins.find((installed) => installed.path === binPath)
+  return recorded !== undefined && (await isLinkTo(binPath, recorded.target))
 }
 
 function quitQuestion(appName: string): { question: string; refusal: string } {

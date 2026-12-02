@@ -1,7 +1,11 @@
-import { lstat, readlink, rename, rm } from 'node:fs/promises'
+import { lstat, readdir, readlink, rename, rm } from 'node:fs/promises'
+import path from 'node:path'
 
 import { PandaError } from './errors.ts'
 import { exec } from './exec.ts'
+
+/** A work folder this old cannot belong to a run that is still going. */
+const STALE_WORK_MS = 24 * 60 * 60 * 1000
 
 /**
  * Tells whether something exists at a path, without following a symlink.
@@ -65,5 +69,27 @@ export async function movePath(source: string, destination: string): Promise<voi
       })
     }
     throw error
+  }
+}
+
+/**
+ * Removes the work folders that interrupted runs left behind.
+ *
+ * An Install or a Publish removes its own work folder when it ends, but not when it is
+ * stopped with Ctrl-C: the archive of a large App would then stay for good. Called before
+ * a new work folder is made. Folders younger than a day are left alone, because another
+ * `panda` may still be using them.
+ *
+ * @param tmpDir - Pandabrew's folder for work in progress.
+ * @param now - The current time.
+ */
+export async function removeStaleWork(tmpDir: string, now: Date): Promise<void> {
+  const entries = await readdir(tmpDir).catch(() => [])
+  for (const entry of entries) {
+    const folder = path.join(tmpDir, entry)
+    const stats = await lstat(folder).catch(() => undefined)
+    // Gone already, or young enough to be in use.
+    if (stats === undefined || now.getTime() - stats.mtimeMs < STALE_WORK_MS) continue
+    await rm(folder, { recursive: true, force: true })
   }
 }

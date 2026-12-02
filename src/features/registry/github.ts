@@ -32,6 +32,7 @@ const AssetSchema = z.object({ id: z.number(), name: z.string(), size: z.number(
 const ReleaseSchema = z.object({
   id: z.number(),
   tag_name: z.string(),
+  name: z.string().nullish(),
   assets: z.array(AssetSchema).default([]),
 })
 
@@ -73,6 +74,8 @@ export type UploadedAsset = {
 export type Release = {
   id: number
   tag: string
+  /** The title of the Release; empty when it has none. */
+  name: string
   assets: UploadedAsset[]
 }
 
@@ -462,7 +465,12 @@ function encodePath(filePath: string): string {
 }
 
 function toRelease(release: z.infer<typeof ReleaseSchema>): Release {
-  return { id: release.id, tag: release.tag_name, assets: release.assets }
+  return {
+    id: release.id,
+    tag: release.tag_name,
+    name: release.name ?? '',
+    assets: release.assets,
+  }
 }
 
 function toRepoInfo(repo: z.infer<typeof RepoSchema>): RepoInfo {

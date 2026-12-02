@@ -30,7 +30,7 @@ function artifact(overrides: Partial<Artifact>): Artifact {
       name: 'rnote-1.0.0-arm64.tar.zst',
       size: 10,
       sha256: 'a'.repeat(64),
-      tag: 'rnote-1.0.0',
+      tag: 'rnote@1.0.0',
     },
     ...overrides,
   }
@@ -82,7 +82,7 @@ test('names the release tag and the archive of an Artifact after Package, Versio
   const archive = assetName(name, '1.0.0', 2, 'arm64')
 
   // Assert
-  expect(tag).toBe('rnote-1.0.0_2')
+  expect(tag).toBe('rnote@1.0.0_2')
   expect(archive).toBe('rnote-1.0.0_2-arm64.tar.zst')
 })
 

@@ -296,7 +296,8 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
     }
     const byTag = /^\/releases\/tags\/(.+)$/.exec(rest)
     if (method === 'GET' && byTag) {
-      const release = repo.releases.find((candidate) => candidate.tag === byTag[1])
+      const tag = decodeURIComponent(byTag[1] ?? '')
+      const release = repo.releases.find((candidate) => candidate.tag === tag)
       if (release) json(response, 200, releaseJson(release))
       else json(response, 404, { message: 'Not Found' })
       return true
@@ -309,7 +310,7 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
     }
     const tagRef = /^\/git\/refs\/tags\/(.+)$/.exec(rest)
     if (method === 'DELETE' && tagRef) {
-      if (repo.tags.delete(tagRef[1] ?? '')) response.writeHead(204).end()
+      if (repo.tags.delete(decodeURIComponent(tagRef[1] ?? ''))) response.writeHead(204).end()
       else json(response, 422, { message: 'Reference does not exist' })
       return true
     }
@@ -397,6 +398,7 @@ function releaseJson(release: FakeRelease): unknown {
   return {
     id: release.id,
     tag_name: release.tag,
+    name: release.name,
     assets: release.assets.map((asset) => ({
       id: asset.id,
       name: asset.name,

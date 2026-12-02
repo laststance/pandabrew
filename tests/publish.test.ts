@@ -28,7 +28,7 @@ test('publishes an App as the first Artifact of a new Package', async () => {
     apps: ['Hello.app'],
     bins: [],
   })
-  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-1.0.0'])
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
   expect(world.repo.releases[0]?.assets.map((asset) => asset.name)).toEqual([
     'hello-1.0.0-universal.tar.zst',
   ])
@@ -49,8 +49,8 @@ test('raises the Revision when the same Version is published with changed conten
   expect(outcome.revision).toBe(1)
   expect(world.manifest('hello')?.artifacts.map((artifact) => artifact.revision)).toEqual([0, 1])
   expect(world.repo.releases.map((release) => release.tag)).toEqual([
-    'hello-1.0.0',
-    'hello-1.0.0_1',
+    'hello@1.0.0',
+    'hello@1.0.0_1',
   ])
   expect(world.repo.commits.at(-1)).toBe('Publish hello 1.0.0_1')
 })
@@ -85,7 +85,7 @@ test('starts a new Version at Revision 0 when the App reports a higher Version',
   // Assert
   expect(outcome.version).toBe('1.1.0')
   expect(outcome.revision).toBe(0)
-  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-1.0.0', 'hello-1.1.0'])
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0', 'hello@1.1.0'])
 })
 
 test('takes --version over the Version the App reports', async () => {
@@ -98,7 +98,7 @@ test('takes --version over the Version the App reports', async () => {
 
   // Assert
   expect(outcome.version).toBe('2.0.0-beta.1')
-  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-2.0.0-beta.1'])
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@2.0.0-beta.1'])
 })
 
 test('takes --name over the name derived from the App', async () => {
@@ -255,7 +255,7 @@ test('keeps a failed upload out of the Manifest and cleans up after it on the ne
   expect(error.code).toBe('GITHUB_ERROR')
   expect(manifestAfterFailure).toBe(undefined)
   expect(retry).toMatchObject({ status: 'published', revision: 0 })
-  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello-1.0.0'])
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
   expect(world.repo.releases[0]?.assets).toHaveLength(1)
 })
 
@@ -336,4 +336,43 @@ test('reports a Manifest write that GitHub refuses for another reason than a con
   expect(error.message).toBe(
     'GitHub refused to write packages/hello.json: path contains a malformed path component',
   )
+})
+
+test('keeps the Release of another Package whose name and Version read the same when joined', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Notes.app')
+  await world.publish([app], { name: 'notes', version: 'nightly-20261201' })
+
+  // Act
+  await world.publish([app], { name: 'notes-nightly', version: '20261201' })
+
+  // Assert
+  expect(world.repo.releases.map((release) => release.tag)).toEqual([
+    'notes@nightly-20261201',
+    'notes-nightly@20261201',
+  ])
+})
+
+test('refuses to delete a Release that carries the tag of the next Revision but was made by hand', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.repo.releases.push({
+    id: 900,
+    tag: 'hello@1.0.0',
+    name: 'My own notes',
+    body: '',
+    assets: [],
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(error.message).toBe(
+    'The Release "My own notes" already uses the tag hello@1.0.0 in panda-tester/registry, and no Publish of hello made it.',
+  )
+  expect(world.repo.releases.map((release) => release.name)).toEqual(['My own notes'])
 })

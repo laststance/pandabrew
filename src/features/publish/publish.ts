@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { PandaError } from '../../core/errors.ts'
+import { removeStaleWork } from '../../core/fs.ts'
 import type { PandaPaths } from '../../core/paths.ts'
 import type { Reporter } from '../../core/reporter.ts'
 import { createArchive } from '../artifact/archive.ts'
@@ -140,6 +141,7 @@ export async function publishPackage(
 
   reporter.step(`Publishing ${name} ${shown} to ${registry.repo}`)
   await mkdir(context.paths.tmpDir, { recursive: true })
+  await removeStaleWork(context.paths.tmpDir, context.now())
   const work = await mkdtemp(path.join(context.paths.tmpDir, 'publish-'))
   try {
     const file = path.join(work, `${name}.tar.zst`)

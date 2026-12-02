@@ -86,9 +86,9 @@ const REGISTRY_TREE = `you/my-apps                     private repository
 │   ├── rnote.json              Manifest: versions, checksums
 │   └── strata.json
 └── Releases
-    ├── rnote-1.0.0_1           rnote-1.0.0_1-arm64.tar.zst
-    ├── rnote-1.0.0             rnote-1.0.0-arm64.tar.zst
-    └── strata-0.1.0            strata-0.1.0-arm64.tar.zst`
+    ├── rnote@1.0.0_1           rnote-1.0.0_1-arm64.tar.zst
+    ├── rnote@1.0.0             rnote-1.0.0-arm64.tar.zst
+    └── strata@0.1.0            strata-0.1.0-arm64.tar.zst`
 
 export default function HomePage() {
   return (

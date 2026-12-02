@@ -1,4 +1,4 @@
-import { readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, readlink, rm, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { expect, test } from 'vite-plus/test'
@@ -620,10 +620,13 @@ test('opens a running App again when the upgrade fails after it was quit', async
   const world = await createWorld()
   await publishHello(world, '1.0.0', 'first\n')
   await installPackage(world.installContext(), { name: 'hello' }, { force: false })
-  await publishHello(world, '1.1.0', 'second\n')
+  const second = path.join(world.buildDir, 'second')
+  const app = await makeApp(second, 'Hello.app', { version: '1.1.0' })
+  await world.publish([app, await makeBin(second, 'hello-cli')], { name: 'hello' })
   const installed = path.join(world.paths.appDir, 'Hello.app')
   world.system.running.add(installed)
-  world.system.trash = () => Promise.reject(new Error('the Trash is not available'))
+  // A file where the Bin folder should be makes the step after the App fail.
+  await writeFile(world.paths.binDir, 'not a folder\n')
 
   // Act
   const failure: unknown = await upgradePackages(world.installContext(), [], { force: true }).then(
@@ -635,4 +638,106 @@ test('opens a running App again when the upgrade fails after it was quit', async
   expect(failure).toBeInstanceOf(Error)
   expect(world.system.quit).toEqual([installed])
   expect(world.system.launched).toEqual([installed])
+})
+
+test('keeps the replaced App when the Trash refuses it, and still records the Install', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'from the registry\n')
+  const existing = await makeApp(world.paths.appDir, 'Hello.app')
+  await writeFile(path.join(existing, 'Contents', 'Resources', 'note.txt'), 'copied by hand\n')
+  world.system.trash = () => Promise.reject(new Error('the Trash is not available'))
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: true })
+
+  // Assert
+  const kept = await exec('/usr/bin/grep', ['-rl', 'copied by hand', world.paths.home])
+  expect(kept.stdout.trim()).toMatch(
+    /\/replaced\/[^/]+\/Hello\.app\/Contents\/Resources\/note\.txt$/,
+  )
+  expect(await installedNote(world)).toBe('from the registry\n')
+  expect(outcome.status).toBe('installed')
+  expect(outcome.warnings).toEqual([
+    `Hello.app could not be moved to the Trash; the one that was replaced is kept at ${path.dirname(path.dirname(path.dirname(kept.stdout.trim())))}`,
+  ])
+  expect((await world.receipts.read('hello'))?.version).toBe('1.0.0')
+})
+
+test('asks before replacing a command the user put in place of the installed link', async () => {
+  // Arrange
+  const world = await createWorld()
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const link = path.join(world.paths.binDir, 'hello')
+  await rm(link)
+  await writeFile(link, '#!/bin/sh\necho mine\n')
+  await writeFile(bin, '#!/bin/sh\necho two\n')
+  await world.publish([bin])
+
+  // Act
+  const error = await pandaErrorOf(upgradePackages(world.installContext(), [], { force: false }))
+
+  // Assert
+  expect(error.code).toBe('NEEDS_FORCE')
+  expect(await readFile(link, 'utf8')).toBe('#!/bin/sh\necho mine\n')
+})
+
+test('moves a command the user put in place of the installed link to the Trash when forced', async () => {
+  // Arrange
+  const world = await createWorld()
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const link = path.join(world.paths.binDir, 'hello')
+  await rm(link)
+  await writeFile(link, '#!/bin/sh\necho mine\n')
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: true })
+
+  // Assert
+  expect(outcome.status).toBe('reinstalled')
+  expect(await readFile(path.join(world.paths.trashDir ?? '', 'hello'), 'utf8')).toBe(
+    '#!/bin/sh\necho mine\n',
+  )
+  expect((await exec(link, [])).stdout).toBe('one\n')
+})
+
+test('installs again when the file of an installed Bin was deleted by hand', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeBin(world.buildDir, 'hello')], { version: '0.1.0' })
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await rm(world.paths.packagesDir, { recursive: true })
+
+  // Act
+  const outcome = await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  expect(outcome.status).toBe('reinstalled')
+  expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe(
+    'hello from the bin\n',
+  )
+})
+
+test('removes the work folder an interrupted Install left behind, but not one that may be in use', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  const abandoned = path.join(world.paths.tmpDir, 'install-abandoned')
+  const recent = path.join(world.paths.tmpDir, 'install-recent')
+  await mkdir(abandoned, { recursive: true })
+  await mkdir(recent, { recursive: true })
+  await writeFile(path.join(abandoned, 'hello-1.0.0-universal.tar.zst'), 'half a download')
+  // The world's clock says 2026-12-02T03:00:00Z: three days before it, and one hour before it.
+  await utimes(abandoned, new Date('2026-11-29T03:00:00Z'), new Date('2026-11-29T03:00:00Z'))
+  await utimes(recent, new Date('2026-12-02T02:00:00Z'), new Date('2026-12-02T02:00:00Z'))
+
+  // Act
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+
+  // Assert
+  expect(await readdir(world.paths.tmpDir)).toEqual(['install-recent'])
 })

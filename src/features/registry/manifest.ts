@@ -18,6 +18,8 @@ const MAX_NAME_LENGTH = 64
  * A Manifest decides where files are written, so a name such as `../../Library/x.app` must never get through.
  */
 export const APP_NAME_PATTERN = /^[^/.-][^/]*\.app$/i
+/** A git tag written by a Publish: `rnote@1.0.0_2`, or `rnote-1.0.0_2` from before 0.1.0. */
+const TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+@-]*$/
 /** The file name of a Bin, which is also its command name: no path separator, no leading dot or dash. */
 export const BIN_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/
 
@@ -42,7 +44,7 @@ const ArtifactSchema = z.object({
     /** Hex SHA-256 of the archive file, checked after every download. */
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
     /** The git tag of the GitHub Release that holds the asset. */
-    tag: z.string().regex(BIN_NAME_PATTERN),
+    tag: z.string().regex(TAG_PATTERN),
   }),
 })
 
@@ -95,10 +97,14 @@ export function formatVersion(version: string, revision: number): string {
 /**
  * Names the git tag of the GitHub Release that holds one Artifact.
  *
- * @returns Such as `rnote-1.0.0_2`.
+ * The name and the Version are joined by `@`, which neither of them can hold, so the tags
+ * of two Packages never read the same (with a hyphen, `notes` at `nightly-1` and
+ * `notes-nightly` at `1` would).
+ *
+ * @returns Such as `rnote@1.0.0_2`.
  */
 export function releaseTag(name: string, version: string, revision: number): string {
-  return `${name}-${formatVersion(version, revision)}`
+  return `${name}@${formatVersion(version, revision)}`
 }
 
 /**
@@ -107,7 +113,7 @@ export function releaseTag(name: string, version: string, revision: number): str
  * @returns Such as `rnote-1.0.0_2-arm64.tar.zst`.
  */
 export function assetName(name: string, version: string, revision: number, arch: Arch): string {
-  return `${releaseTag(name, version, revision)}-${arch}.tar.zst`
+  return `${name}-${formatVersion(version, revision)}-${arch}.tar.zst`
 }
 
 /**

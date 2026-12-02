@@ -13,6 +13,11 @@ export type PandaPaths = {
   packagesDir: string
   /** Downloads and unpacked Artifacts before they are put in place. */
   tmpDir: string
+  /**
+   * Where an App that is being replaced waits until the new one is in place. It stays
+   * there when the Trash refuses it, so that no cleanup can take it along.
+   */
+  replacedDir: string
   /** Where Apps are installed. */
   appDir: string
   /** Where a link to each installed Bin is created; it has to be on `PATH`. */
@@ -47,6 +52,7 @@ export function resolvePaths(
     receiptsDir: path.join(home, 'receipts'),
     packagesDir: path.join(home, 'packages'),
     tmpDir: path.join(home, 'tmp'),
+    replacedDir: path.join(home, 'replaced'),
     appDir: path.resolve(env.PANDABREW_APP_DIR || '/Applications'),
     binDir: path.resolve(env.PANDABREW_BIN_DIR || path.join(homeDir, '.local', 'bin')),
     trashDir: env.PANDABREW_TRASH_DIR ? path.resolve(env.PANDABREW_TRASH_DIR) : undefined,
