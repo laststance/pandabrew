@@ -1,90 +1,144 @@
 /**
- * The Pandabrew mug, drawn inline so its two leaves can sway like steam.
+ * The Pandabrew mug, drawn inline so its three leaves can sway like steam.
  *
  * Used on the landing page only, as a sticker over the terminal; everywhere else the
  * logo is the static `/logo.svg`. The sway is the site's one authored motion
- * (DESIGN.md) and stops under `prefers-reduced-motion`.
+ * (DESIGN.md) and stops under `prefers-reduced-motion`. Each leaf group carries its
+ * own white sticker backing so the edge sways with the leaf.
  *
  * @param props.className - Sizes and places the drawing.
  */
 export function Mug({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 512 512" className={className} aria-hidden="true">
-      <g transform="translate(-20 4)">
-        <g fill="#FFFFFF" stroke="#FFFFFF" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="128" cy="188" r="52" strokeWidth="16" />
-          <circle cx="336" cy="188" r="52" strokeWidth="16" />
-          <path
-            d="M370 250h30a56 56 0 0 1 56 56v24a56 56 0 0 1-56 56h-30"
-            fill="none"
-            strokeWidth="62"
+      <defs>
+        {/* one bamboo leaf, drawn pointing up from its base at the origin */}
+        <path id="leaf" d="M0 0 C-40 -26 -48 -84 -10 -130 C34 -92 36 -36 0 0 Z" />
+      </defs>
+      {/* white sticker edge: every silhouette shape duplicated in white behind */}
+      <g fill="#FFFFFF" stroke="#FFFFFF" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="116" cy="176" r="58" strokeWidth="24" />
+        <circle cx="356" cy="176" r="58" strokeWidth="24" />
+        <path
+          d="M380 262h28a58 58 0 0 1 58 58v16a58 58 0 0 1-58 58h-28"
+          fill="none"
+          strokeWidth="66"
+        />
+        <rect x="84" y="168" width="296" height="292" rx="78" strokeWidth="42" />
+      </g>
+      {/* ears peeking above the rim */}
+      <circle cx="116" cy="176" r="58" fill="#1F2421" />
+      <circle cx="356" cy="176" r="58" fill="#1F2421" />
+      {/* handle */}
+      <path
+        d="M380 262h28a58 58 0 0 1 58 58v16a58 58 0 0 1-58 58h-28"
+        fill="none"
+        stroke="#1F2421"
+        strokeWidth="48"
+        strokeLinecap="round"
+      />
+      <path
+        d="M380 262h28a58 58 0 0 1 58 58v16a58 58 0 0 1-58 58h-28"
+        fill="none"
+        stroke="#FFFFFF"
+        strokeWidth="16"
+        strokeLinecap="round"
+      />
+      {/* mug body */}
+      <rect
+        x="84"
+        y="168"
+        width="296"
+        height="292"
+        rx="78"
+        fill="#FFFFFF"
+        stroke="#1F2421"
+        strokeWidth="18"
+      />
+      {/* rim band and the green tea inside */}
+      <ellipse cx="232" cy="192" rx="130" ry="42" fill="#1F2421" />
+      <ellipse cx="232" cy="190" rx="107" ry="28" fill="#6DBE5A" />
+      {/* bamboo leaves rising out of the tea, swaying like steam; the white backing
+          sits inside each group so the sticker edge moves with the leaf */}
+      <g strokeLinecap="round" strokeLinejoin="round">
+        <g className="steam-leaf [animation-delay:-0.9s] [animation-duration:4.1s]">
+          <use
+            href="#leaf"
+            transform="translate(198 202) rotate(-26) scale(0.78)"
+            fill="#FFFFFF"
+            stroke="#FFFFFF"
+            strokeWidth="20"
           />
-          <rect x="88" y="172" width="288" height="284" rx="64" strokeWidth="32" />
+          <use
+            href="#leaf"
+            transform="translate(198 202) rotate(-26) scale(0.78)"
+            fill="#6DBE5A"
+            stroke="#1F2421"
+            strokeWidth="7"
+          />
+          <path
+            d="M197 196 C186 168 181 138 186 110"
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth="5"
+          />
         </g>
         <g className="steam-leaf">
-          <path d="M214 148c-34-34-34-78-4-112 26 34 30 76 4 112z" fill="#6DBE5A" />
+          <use
+            href="#leaf"
+            transform="translate(250 196) scale(1.1)"
+            fill="#FFFFFF"
+            stroke="#FFFFFF"
+            strokeWidth="20"
+          />
+          <use
+            href="#leaf"
+            transform="translate(250 196) scale(1.1)"
+            fill="#6DBE5A"
+            stroke="#1F2421"
+            strokeWidth="7"
+          />
+          <path d="M249 190 C240 140 240 88 252 48" fill="none" stroke="#FFFFFF" strokeWidth="6" />
+        </g>
+        <g className="steam-leaf [animation-delay:-2.1s] [animation-duration:4.6s]">
+          <use
+            href="#leaf"
+            transform="translate(302 202) rotate(22) scale(0.82)"
+            fill="#FFFFFF"
+            stroke="#FFFFFF"
+            strokeWidth="20"
+          />
+          <use
+            href="#leaf"
+            transform="translate(302 202) rotate(22) scale(0.82)"
+            fill="#6DBE5A"
+            stroke="#1F2421"
+            strokeWidth="7"
+          />
           <path
-            d="M214 140c-6-30-6-56-2-84"
+            d="M303 196 C312 164 320 134 318 106"
             fill="none"
-            stroke="#3E8E41"
+            stroke="#FFFFFF"
             strokeWidth="5"
-            strokeLinecap="round"
           />
         </g>
-        <g className="steam-leaf [animation-delay:-1.3s] [animation-duration:4.4s]">
-          <path d="M250 150c-2-44 22-76 62-88 0 40-20 74-62 88z" fill="#6DBE5A" />
-          <path
-            d="M256 142c12-28 28-48 48-66"
-            fill="none"
-            stroke="#3E8E41"
-            strokeWidth="5"
-            strokeLinecap="round"
-          />
-        </g>
-        <circle cx="128" cy="188" r="52" fill="#1F2421" />
-        <circle cx="336" cy="188" r="52" fill="#1F2421" />
-        <path
-          d="M370 250h30a56 56 0 0 1 56 56v24a56 56 0 0 1-56 56h-30"
-          fill="none"
-          stroke="#1F2421"
-          strokeWidth="46"
-          strokeLinecap="round"
-        />
-        <path
-          d="M370 250h30a56 56 0 0 1 56 56v24a56 56 0 0 1-56 56h-30"
-          fill="none"
-          stroke="#FFFFFF"
-          strokeWidth="16"
-          strokeLinecap="round"
-        />
-        <rect
-          x="88"
-          y="172"
-          width="288"
-          height="284"
-          rx="64"
-          fill="#FFFFFF"
-          stroke="#1F2421"
-          strokeWidth="16"
-        />
-        <ellipse cx="170" cy="296" rx="38" ry="47" transform="rotate(-18 170 296)" fill="#1F2421" />
-        <ellipse cx="294" cy="296" rx="38" ry="47" transform="rotate(18 294 296)" fill="#1F2421" />
-        <circle cx="176" cy="292" r="14" fill="#FFFFFF" />
-        <circle cx="288" cy="292" r="14" fill="#FFFFFF" />
-        <circle cx="178" cy="294" r="7" fill="#1F2421" />
-        <circle cx="286" cy="294" r="7" fill="#1F2421" />
-        <ellipse cx="232" cy="346" rx="17" ry="12" fill="#1F2421" />
-        <path
-          d="M208 368q12 16 24 0q12 16 24 0"
-          fill="none"
-          stroke="#1F2421"
-          strokeWidth="8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <ellipse cx="132" cy="366" rx="22" ry="13" fill="#FFB3C1" />
-        <ellipse cx="332" cy="366" rx="22" ry="13" fill="#FFB3C1" />
       </g>
+      {/* eye patches */}
+      <ellipse cx="162" cy="318" rx="46" ry="52" transform="rotate(-14 162 318)" fill="#1F2421" />
+      <ellipse cx="302" cy="318" rx="46" ry="52" transform="rotate(14 302 318)" fill="#1F2421" />
+      {/* sparkle eyes */}
+      <circle cx="171" cy="305" r="13" fill="#FFFFFF" />
+      <circle cx="293" cy="305" r="13" fill="#FFFFFF" />
+      {/* nose and mouth */}
+      <ellipse cx="232" cy="362" rx="17" ry="12" fill="#1F2421" />
+      <path
+        d="M206 384q13 16 26 0q13 16 26 0"
+        fill="none"
+        stroke="#1F2421"
+        strokeWidth="9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   )
 }
