@@ -38,7 +38,7 @@ export function createCli(): PandaCli {
     sync: {
       suggestions: [
         'Publish the app I just built with panda',
-        'Install rnote with panda',
+        'Install tableminus with panda',
         'Which of my panda packages are outdated?',
       ],
     },

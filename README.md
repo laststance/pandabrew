@@ -16,18 +16,18 @@
 </p>
 
 ```console
-$ panda publish release/mac-arm64/Rnote.app
-🐼 Publishing rnote 1.0.0 to you/my-apps
-   ✓ Packed Rnote.app 293.2 MB
-   ✓ Uploaded rnote-1.0.0-arm64.tar.zst 106.9 MB
-🎋 rnote 1.0.0 published
+$ panda publish release/mac-arm64/TableMinus.app
+🐼 Publishing tableminus 1.0.0 to you/my-apps
+   ✓ Packed TableMinus.app 293.2 MB
+   ✓ Uploaded tableminus-1.0.0-arm64.tar.zst 106.9 MB
+🎋 tableminus 1.0.0 published
 
 # later, on your other Mac
-$ panda install rnote
-🐼 Installing rnote 1.0.0
-   ✓ Downloaded rnote-1.0.0-arm64.tar.zst 106.9 MB
-   ✓ /Applications/Rnote.app
-🎋 rnote 1.0.0 installed
+$ panda install tableminus
+🐼 Installing tableminus 1.0.0
+   ✓ Downloaded tableminus-1.0.0-arm64.tar.zst 106.9 MB
+   ✓ /Applications/TableMinus.app
+🎋 tableminus 1.0.0 installed
 ```
 
 ## Install

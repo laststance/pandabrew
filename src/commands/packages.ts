@@ -33,8 +33,8 @@ export function registerPackageCommands(cli: PandaCli): void {
     options: z.object({ force }),
     alias: { force: 'f' },
     examples: [
-      { args: { packages: ['rnote'] }, description: 'Install the latest Artifact' },
-      { args: { packages: ['rnote@1.0.0_1'] }, description: 'Install one exact Artifact' },
+      { args: { packages: ['tableminus'] }, description: 'Install the latest Artifact' },
+      { args: { packages: ['tableminus@1.0.0_1'] }, description: 'Install one exact Artifact' },
     ],
     run: (c) =>
       runCommand(c, async (runtime) => {
