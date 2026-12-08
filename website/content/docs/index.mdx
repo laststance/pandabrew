@@ -50,22 +50,22 @@ panda registry set you/my-apps
 Build your app the way you always do, then give the result to `panda publish`:
 
 ```sh
-panda publish release/mac-arm64/Rnote.app
+panda publish release/mac-arm64/TableMinus.app
 ```
 
 ```
-🐼 Publishing rnote 1.0.0 to you/my-apps
-   ✓ Packed Rnote.app 293.2 MB
-   ✓ Uploaded rnote-1.0.0-arm64.tar.zst 106.9 MB
-🎋 rnote 1.0.0 published
+🐼 Publishing tableminus 1.0.0 to you/my-apps
+   ✓ Packed TableMinus.app 293.2 MB
+   ✓ Uploaded tableminus-1.0.0-arm64.tar.zst 106.9 MB
+🎋 tableminus 1.0.0 published
 ```
 
-The name of the **Package** comes from the app (`Rnote.app` becomes `rnote`) and the **Version** from its `Info.plist`. An executable file works the same way and is installed as a command. See [Publishing](/docs/publishing).
+The name of the **Package** comes from the app (`TableMinus.app` becomes `tableminus`) and the **Version** from its `Info.plist`. An executable file works the same way and is installed as a command. See [Publishing](/docs/publishing).
 
 ## Install it somewhere else
 
 ```sh
-panda install rnote
+panda install tableminus
 ```
 
 The app is downloaded, checked against its checksum and placed in `/Applications`. After you publish a newer build:

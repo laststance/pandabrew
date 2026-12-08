@@ -38,7 +38,7 @@ export function registerPublishCommand(cli: PandaCli): void {
     alias: { name: 'n', description: 'd', force: 'f' },
     examples: [
       {
-        args: { paths: ['release/mac-arm64/Rnote.app'] },
+        args: { paths: ['release/mac-arm64/TableMinus.app'] },
         description: 'Publish an app; its Version comes from Info.plist',
       },
       {

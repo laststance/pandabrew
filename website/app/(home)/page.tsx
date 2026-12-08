@@ -17,18 +17,18 @@ export const metadata: Metadata = {
 
 /** What the CLI prints when a build is published and then installed elsewhere. Only the Registry name is made up. */
 const SESSION = [
-  { kind: 'command', text: 'panda publish release/mac-arm64/Rnote.app' },
-  { kind: 'output', text: '🐼 Publishing rnote 1.0.0 to you/my-apps' },
-  { kind: 'output', text: '   ✓ Packed Rnote.app 293.2 MB' },
-  { kind: 'output', text: '   ✓ Uploaded rnote-1.0.0-arm64.tar.zst 106.9 MB' },
-  { kind: 'output', text: '🎋 rnote 1.0.0 published' },
+  { kind: 'command', text: 'panda publish release/mac-arm64/TableMinus.app' },
+  { kind: 'output', text: '🐼 Publishing tableminus 1.0.0 to you/my-apps' },
+  { kind: 'output', text: '   ✓ Packed TableMinus.app 293.2 MB' },
+  { kind: 'output', text: '   ✓ Uploaded tableminus-1.0.0-arm64.tar.zst 106.9 MB' },
+  { kind: 'output', text: '🎋 tableminus 1.0.0 published' },
   { kind: 'output', text: '' },
   { kind: 'remark', text: 'later, on your other Mac' },
-  { kind: 'command', text: 'panda install rnote' },
-  { kind: 'output', text: '🐼 Installing rnote 1.0.0' },
-  { kind: 'output', text: '   ✓ Downloaded rnote-1.0.0-arm64.tar.zst 106.9 MB' },
-  { kind: 'output', text: '   ✓ /Applications/Rnote.app' },
-  { kind: 'output', text: '🎋 rnote 1.0.0 installed' },
+  { kind: 'command', text: 'panda install tableminus' },
+  { kind: 'output', text: '🐼 Installing tableminus 1.0.0' },
+  { kind: 'output', text: '   ✓ Downloaded tableminus-1.0.0-arm64.tar.zst 106.9 MB' },
+  { kind: 'output', text: '   ✓ /Applications/TableMinus.app' },
+  { kind: 'output', text: '🎋 tableminus 1.0.0 installed' },
 ] as const
 
 const STEPS = [
@@ -42,13 +42,13 @@ const STEPS = [
     title: 'Publish',
     body: 'The build is packed, uploaded to a Release of your Registry and recorded in its Manifest.',
     note: 'On the Mac that built it',
-    command: 'panda publish release/mac-arm64/Rnote.app',
+    command: 'panda publish release/mac-arm64/TableMinus.app',
   },
   {
     title: 'Install',
     body: 'The download is checked against its checksum and the app lands in /Applications. Next time: panda upgrade.',
     note: 'On every other Mac',
-    command: 'panda install rnote',
+    command: 'panda install tableminus',
   },
 ]
 
@@ -81,14 +81,18 @@ const FACTS = [
 ]
 
 /** The shape of a Registry repository, as shown in the anatomy section. */
-const REGISTRY_TREE = `you/my-apps                     private repository
+const REGISTRY_TREE = `you/my-apps                         private repository
 ├── packages/
-│   ├── rnote.json              Manifest: versions, checksums
-│   └── strata.json
+│   ├── tableminus.json             Manifest: versions, checksums
+│   ├── notes-pro-max-ultra.json
+│   ├── myfinalcut.json
+│   └── notez.json
 └── Releases
-    ├── rnote@1.0.0_1           rnote-1.0.0_1-arm64.tar.zst
-    ├── rnote@1.0.0             rnote-1.0.0-arm64.tar.zst
-    └── strata@0.1.0            strata-0.1.0-arm64.tar.zst`
+    ├── tableminus@1.0.0_1          tableminus-1.0.0_1-arm64.tar.zst
+    ├── tableminus@1.0.0            tableminus-1.0.0-arm64.tar.zst
+    ├── notes-pro-max-ultra@3.1.0   notes-pro-max-ultra-3.1.0-arm64.tar.zst
+    ├── myfinalcut@10.8.1_2         myfinalcut-10.8.1_2-arm64.tar.zst
+    └── notez@0.1.0                 notez-0.1.0-arm64.tar.zst`
 
 export default function HomePage() {
   return (

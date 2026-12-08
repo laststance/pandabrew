@@ -6,7 +6,7 @@ description: How panda publish turns a finished build into an Artifact, and how 
 `panda publish` adds a locally built **Artifact** to your Registry. Pandabrew never builds anything: you give it the output of your own build.
 
 ```sh
-panda publish release/mac-arm64/Rnote.app
+panda publish release/mac-arm64/TableMinus.app
 ```
 
 ## What can be published
@@ -22,7 +22,7 @@ panda publish STRATA.app target/release/strata --name strata
 
 ## Name
 
-Without `--name`, the Package is named after the first App, or the first Bin when there is no App: `Rnote.app` becomes `rnote`, `Finder Menu.app` becomes `finder-menu`. A name is lower-case letters, digits and single hyphens.
+Without `--name`, the Package is named after the first App, or the first Bin when there is no App: `TableMinus.app` becomes `tableminus`, `Finder Menu.app` becomes `finder-menu`. A name is lower-case letters, digits and single hyphens.
 
 A name the Registry does not know yet creates a new Package.
 
@@ -51,7 +51,7 @@ Pandabrew reads the architecture from the main executables: `arm64`, `x64`, or `
 
 ## Publishing from /Applications
 
-When you publish an App straight from the folder Pandabrew installs to, for example `panda publish /Applications/Rnote.app`, this Mac records the Package as installed. A later `panda install rnote` then has nothing to replace.
+When you publish an App straight from the folder Pandabrew installs to, for example `panda publish /Applications/TableMinus.app`, this Mac records the Package as installed. A later `panda install tableminus` then has nothing to replace.
 
 ## If a Publish is interrupted
 

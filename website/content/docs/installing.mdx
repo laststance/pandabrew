@@ -6,9 +6,9 @@ description: Install, upgrade and uninstall Packages, and what Pandabrew does be
 ## Install
 
 ```sh
-panda install rnote            # the Artifact published last
-panda install rnote@1.0.0      # the latest Revision of a Version
-panda install rnote@1.0.0_1    # one exact Artifact
+panda install tableminus            # the Artifact published last
+panda install tableminus@1.0.0      # the latest Revision of a Version
+panda install tableminus@1.0.0_1    # one exact Artifact
 ```
 
 Pandabrew downloads the Artifact, compares it with the checksum in the Manifest, and then:
@@ -23,7 +23,7 @@ It then writes a **Receipt**: the record that this Mac has that Artifact.
 ```sh
 panda outdated     # which installed Packages have a newer Artifact
 panda upgrade      # move all of them to it
-panda upgrade rnote
+panda upgrade tableminus
 ```
 
 When one Package cannot be upgraded (its App is running and nobody can be asked, say), the others are upgraded all the same. The result lists it under `failed`, and the command exits with 1.
@@ -33,7 +33,7 @@ Upgrading follows whatever was published last, also back to an older Version.
 ## Uninstall
 
 ```sh
-panda uninstall rnote     # also: panda rm rnote
+panda uninstall tableminus     # also: panda rm tableminus
 ```
 
 Apps move to the Trash, the links and files of Bins are removed, and the Receipt is deleted. Your data in `~/Library` is never touched.
