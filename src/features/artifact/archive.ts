@@ -111,11 +111,24 @@ export async function extractArchive(
       done(null, chunk)
     },
   })
-  await settle(
-    tar,
-    pipeline(createReadStream(archive), countRead, zlib.createZstdDecompress(), tar.stdin),
-  )
+  const streams = pipeline(
+    createReadStream(archive),
+    countRead,
+    zlib.createZstdDecompress(),
+    tar.stdin,
+  ).catch((error: unknown) => {
+    // bsdtar exits at the end-of-archive marker without reading the zero padding after it, so
+    // writing the rest fails. A tar that failed instead is still reported by settle.
+    if (!isClosedByTar(error)) throw error
+  })
+  await settle(tar, streams)
   return (await readdir(destination)).sort()
+}
+
+/** Whether a stream error only says that `tar` closed its stdin before all input was written. */
+function isClosedByTar(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'EPIPE' || code === 'ERR_STREAM_PREMATURE_CLOSE'
 }
 
 /**

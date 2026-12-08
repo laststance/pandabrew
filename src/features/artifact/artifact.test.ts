@@ -10,6 +10,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 
 import { expect, test } from 'vite-plus/test'
 
@@ -310,6 +311,25 @@ test('keeps extended attributes of a file through the archive', async () => {
     path.join(destination, 'hello'),
   ])
   expect(attribute.stdout.trim()).toBe('bamboo')
+})
+
+test('installs from an archive whose tar stream is padded past its end marker', async () => {
+  // Arrange
+  // bsdtar stops reading at the end marker; a blocking factor of 2048 leaves about 1 MB of zero
+  // padding after it, more than a pipe holds, so the rest can never be written to tar.
+  const bin = await makeBin(await tempDir('bins'), 'hello')
+  const dir = await tempDir('archive')
+  const tarball = path.join(dir, 'hello.tar')
+  await exec('/usr/bin/tar', ['-b', '2048', '-cf', tarball, '-C', path.dirname(bin), './hello'])
+  const archive = path.join(dir, 'hello.tar.zst')
+  await writeFile(archive, zstdCompressSync(await readFile(tarball)))
+  const destination = await tempDir('destination')
+
+  // Act
+  const names = await extractArchive(archive, destination)
+
+  // Assert
+  expect(names).toEqual(['hello'])
 })
 
 test('fails with a clear error when the archive file is not an archive', async () => {
