@@ -83,11 +83,12 @@ jobs:
         # When the version is already on npm — the first publish of a package is
         # manual, because a trusted publisher cannot be registered for a package
         # that does not exist — the npm step is skipped and the rerun still tags
-        # the commit and creates the GitHub Release.
+        # the commit and creates the GitHub Release. Without the npm plugin release-it
+        # takes the version from the latest git tag, not package.json, so it is passed.
         run: |
           if npm view "pandabrew@${{ steps.version.outputs.version }}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
             echo "pandabrew@${{ steps.version.outputs.version }} is already on npm: publishing to npm is skipped"
-            pnpm release-it --no-increment --no-npm --verbose
+            pnpm release-it "${{ steps.version.outputs.version }}" --no-npm --verbose
           else
             pnpm release-it --no-increment --verbose
           fi

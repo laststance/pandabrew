@@ -1,6 +1,6 @@
 {
   "name": "pandabrew",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Homebrew-style installs for the apps and tools you build yourself, served from your own private GitHub repository.",
   "keywords": [
     "cli",

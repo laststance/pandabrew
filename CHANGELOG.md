@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+The first release published from CI. The CLI is unchanged from 0.1.0.
+
+- The npm package is published through Trusted Publishing, with provenance, instead of by hand.
+- The standalone binaries, `SHA256SUMS` and `install.sh` are attached to a GitHub Release from this version on, so `curl -fsSL https://pandabrew.laststance.io/install.sh | bash` and `panda --update` work. 0.1.0 is on npm only.
+- The release workflow passes the version to release-it when the version is already on npm. Before, it tagged a repository with no tags as `v0.0.0`.
+
 ## 0.1.0
 
 The first release.
