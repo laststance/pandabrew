@@ -43,22 +43,31 @@ Option: `--force`/`-f`. See [Installing](/docs/installing).
 
 ## Built in
 
-| Command                               | What it does                                            |
-| ------------------------------------- | ------------------------------------------------------- |
-| `panda --update`                      | Update the CLI itself                                   |
-| `panda completions <bash\|zsh\|fish>` | Print a shell completion script                         |
-| `panda skills add`                    | Install a skill that teaches coding agents the commands |
-| `panda mcp add`                       | Register `panda` as an MCP server                       |
-| `panda --version`                     | Print the version                                       |
+| Command                                        | What it does                                            |
+| ---------------------------------------------- | ------------------------------------------------------- |
+| `panda --update`                               | Update the CLI itself                                   |
+| `panda completions <bash\|fish\|nushell\|zsh>` | Print a shell completion script                         |
+| `panda skills add`                             | Install a skill that teaches coding agents the commands |
+| `panda skills list`                            | List the skills and which of them are installed         |
+| `panda mcp add`                                | Register `panda` as an MCP server                       |
+| `panda mcp doctor`                             | Check that the MCP server starts and lists its tools    |
+| `panda --mcp`                                  | Run as an MCP server over stdio                         |
+| `panda --version`                              | Print the version                                       |
 
 ## Output
 
 In a terminal Pandabrew prints progress and a summary for people. When its output is piped, it prints the result as structured data instead. Every command takes:
 
-| Option                                   | Meaning                      |
-| ---------------------------------------- | ---------------------------- |
-| `--json`                                 | The result as JSON           |
-| `--format <toon\|json\|yaml\|md\|jsonl>` | The result in another format |
+| Option                                    | Meaning                                                         |
+| ----------------------------------------- | --------------------------------------------------------------- |
+| `--json`                                  | The result as JSON                                              |
+| `--format <toon\|json\|yaml\|md\|jsonl>`  | The result in another format                                    |
+| `--filter-output <keys>`                  | Only these keys of the result, for example `packages[0,3].name` |
+| `--full-output`                           | The result inside its envelope, with `ok` and `meta`            |
+| `--token-count`                           | The number of tokens of the output, instead of the output       |
+| `--token-limit <n>`, `--token-offset <n>` | At most `n` tokens of the output; skip its first `n` tokens     |
+| `--schema`                                | The arguments and options of the command, as JSON Schema        |
+| `--llms`, `--llms-full`                   | The commands as Markdown, for agents                            |
 
 ## Errors
 

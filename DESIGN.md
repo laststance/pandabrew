@@ -28,7 +28,6 @@ Restrained on the grounds, committed in one place: the closing band is a full fi
 | Bamboo       | `#6DBE5A` | `#6DBE5A` | fields, marks, the stalk; never body text on a light ground |
 | Bamboo deep  | `#2F7A36` | `#8AD479` | links, focus rings, text accents                            |
 | Bamboo ink   | `#12240F` | `#12240F` | text on a bamboo field                                      |
-| Blush        | `#FFB3C1` | `#FFB3C1` | the panda's cheeks only                                     |
 | Terminal     | `#161B18` | `#0B0E0C` | the terminal panel, in both themes                          |
 
 Secondary text on a tinted ground is tinted from that ground, never neutral gray.
@@ -56,7 +55,7 @@ Secondary text on a tinted ground is tinted from that ground, never neutral gray
 
 ## Motion
 
-One authored moment: the two leaves above the mug sway like steam, slowly, forever. Nothing else animates
+One authored moment: the three leaves rising from the mug sway like steam, slowly, forever. Nothing else animates
 beyond 150 ms state transitions. `prefers-reduced-motion` stops the sway.
 
 ## Components

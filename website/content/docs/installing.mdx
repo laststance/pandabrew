@@ -11,7 +11,7 @@ panda install tableminus@1.0.0      # the latest Revision of a Version
 panda install tableminus@1.0.0_1    # one exact Artifact
 ```
 
-Pandabrew downloads the Artifact, compares it with the checksum in the Manifest, and then:
+Of the Artifacts that match, Pandabrew takes the last one this Mac can run. It downloads the Artifact, compares it with the checksum in the Manifest, and then:
 
 - puts each **App** into `/Applications`;
 - puts each **Bin** into `~/.pandabrew/packages` and links it into `~/.local/bin`, which has to be on your `PATH`.

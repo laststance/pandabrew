@@ -9,7 +9,7 @@ The GitHub repository a user registers with Pandabrew as the one source of their
 _Avoid_: Tap, repo, store, index
 
 **Package**:
-A named unit of software that can be installed from a **Registry**, such as `rnote`. It holds any number of **Apps** and **Bins**; there is no separate kind of **Package** for GUI software.
+A named unit of software that can be installed from a **Registry**, such as `tableminus`. It holds any number of **Apps** and **Bins**; there is no separate kind of **Package** for GUI software.
 _Avoid_: Formula, Cask, tool, bundle
 
 **App**:

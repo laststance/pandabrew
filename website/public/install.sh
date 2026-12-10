@@ -5,7 +5,7 @@
 #   curl -fsSL https://pandabrew.laststance.io/install.sh | bash
 #
 # Environment:
-#   PANDABREW_VERSION       install this version (for example 0.1.0) instead of the latest
+#   PANDABREW_VERSION       install this version (for example 0.1.1) instead of the latest
 #   PANDABREW_INSTALL_DIR   install into this folder instead of ~/.local/bin
 #
 # Nothing runs until the whole script has been downloaded: everything happens in main.

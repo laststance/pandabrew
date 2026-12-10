@@ -44,7 +44,7 @@ Or with npm (Node.js 24 or later):
 npm install -g pandabrew
 ```
 
-Both give you `panda`; `pandabrew` is the same command under a longer name.
+Both give you `panda`; `pandabrew` is the same command under a longer name. The script puts a standalone binary into `~/.local/bin`; update it later with `panda --update`.
 
 ## Quick start
 
@@ -62,7 +62,7 @@ panda upgrade                          # later, to get newer builds
 - **Private by default.** The Registry is a GitHub repository you own: a Manifest per Package in git, one Release per build.
 - **Nothing to build or host.** Pandabrew publishes what you already built and needs no server of its own.
 - **Careful with what is yours.** It asks before replacing anything it did not install, and what it replaces goes to the Trash.
-- **Every build stays installable.** Publishing a version again makes it `1.0.0_1`; `panda install name@1.0.0` brings an older one back.
+- **Every build stays installable.** Publishing a version again makes it `1.0.0_1`; `panda install name@1.0.0_1` brings exactly that build back.
 - **Made for agents too.** Every command answers with `--json`, and `panda skills add` teaches your coding agent the commands.
 
 ## Commands
@@ -92,7 +92,7 @@ pnpm build:binary      # the standalone binaries in dist-bin/ (needs Bun)
 pnpm site              # the website on http://localhost:3000
 ```
 
-`GLOSSARY.md` defines the words used in the code and the docs, `docs/adr/` records the decisions behind the design, and `AGENTS.md` has the rules for contributors and coding agents.
+`GLOSSARY.md` defines the words used in the code and the docs, `docs/adr/` records the decisions behind the design, `CHANGELOG.md` lists what each release changed, and `AGENTS.md` has the rules for contributors and coding agents.
 
 ## License
 

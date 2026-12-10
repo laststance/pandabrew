@@ -17,7 +17,7 @@ panda publish release/mac-arm64/TableMinus.app
 One Package can hold any number of both:
 
 ```sh
-panda publish STRATA.app target/release/strata --name strata
+panda publish NoteZ.app target/release/notez --name notez
 ```
 
 ## Name
@@ -31,7 +31,7 @@ A name the Registry does not know yet creates a new Package.
 - With an App, the **Version** is its `CFBundleShortVersionString`. `--version` overrides it.
 - A Package without an App needs `--version` the first time. After that, leaving it out keeps the Version.
 - Publishing a Version that already exists raises the **Revision**: `1.0.0`, then `1.0.0_1`, then `1.0.0_2`. You do not have to bump the Version to ship a rebuild.
-- If the files are exactly those of the latest Artifact, nothing is published.
+- If the files and the Version are exactly those of the latest Artifact, nothing is published.
 
 The latest Artifact of a Package is the one published last, not the one with the highest Version. If you publish `1.9.0` after `2.0.0`, then `1.9.0` is what `panda install` and `panda upgrade` deliver.
 
@@ -51,7 +51,7 @@ Pandabrew reads the architecture from the main executables: `arm64`, `x64`, or `
 
 ## Publishing from /Applications
 
-When you publish an App straight from the folder Pandabrew installs to, for example `panda publish /Applications/TableMinus.app`, this Mac records the Package as installed. A later `panda install tableminus` then has nothing to replace.
+When you publish an App straight from the folder Pandabrew installs to, for example `panda publish /Applications/TableMinus.app`, this Mac records the Package as installed. A later `panda install tableminus` then has nothing to replace. A Package that also holds a Bin is not recorded this way.
 
 ## If a Publish is interrupted
 
@@ -59,4 +59,4 @@ The Manifest is written last. Until then no other Mac can see the new build, so 
 
 ## Leaving something out
 
-A Package is whatever its latest Artifact holds. If you publish `strata` once with `STRATA.app` and the `strata` command and later with the command alone, the App is no longer part of the Package, and `panda upgrade` moves it to the Trash on every Mac. Pandabrew names what a Publish leaves out, also in `--dry-run`, and asks before it goes ahead. In a script it stops with `NEEDS_FORCE` until you pass `--force`.
+A Package is whatever its latest Artifact holds. If you publish `notez` once with `NoteZ.app` and the `notez` command and later with the command alone, the App is no longer part of the Package, and `panda upgrade` moves it to the Trash on every Mac. Pandabrew names what a Publish leaves out, also in `--dry-run`, and asks before it goes ahead. In a script it stops with `NEEDS_FORCE` until you pass `--force`.

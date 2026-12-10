@@ -47,7 +47,7 @@ export function registerPublishCommand(cli: PandaCli): void {
         description: 'First Publish of a Package without an App',
       },
     ],
-    hint: 'An App and a Bin can be one Package: panda publish STRATA.app target/release/strata --name strata',
+    hint: 'An App and a Bin can be one Package: panda publish NoteZ.app target/release/notez --name notez',
     run: (c) =>
       runCommand(c, async (runtime) => {
         const registry = await openRegistry(runtime)

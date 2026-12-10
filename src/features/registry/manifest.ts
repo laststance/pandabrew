@@ -238,7 +238,7 @@ export function parsePackageSpec(spec: string): PackageSpec {
   const revisionText = wanted.slice(underscore + 1)
   if (!/^\d+$/.test(revisionText)) {
     throw new PandaError('INVALID_INPUT', `"${spec}" has no valid Revision after "_".`, {
-      hint: 'Write a Package as name@version_revision, for example "rnote@1.0.0_2".',
+      hint: 'Write a Package as name@version_revision, for example "tableminus@1.0.0_2".',
     })
   }
   return {
