@@ -20,6 +20,7 @@ Pandabrew is a macOS CLI (`panda`) that installs a user's own builds from a priv
 - `src/core/`: shared by every feature: errors, paths, settings, reporting, prompting.
 - `tests/`: use-case tests against a fake GitHub (`tests/support/fake-github.ts`) with real files in temporary folders, and end-to-end tests that spawn the CLI. Unit tests sit beside their module (`*.test.ts`).
 - `website/`: Next.js, Fumadocs, Tailwind, shadcn/ui. Docs are `website/content/docs/*.mdx`. `website/public/install.sh` is the install script and is attached to every release.
+- The logo is one drawing in four files: `assets/logo.svg` (shown by the README), `website/public/logo.svg` (the site header), `website/app/icon.svg` (the favicon) and, inline so that its leaves can sway, `website/app/(home)/_components/mug.tsx`. `website/app/opengraph-image.png` is a picture of it. Change them together.
 
 ## Testing
 
@@ -30,6 +31,7 @@ Pandabrew is a macOS CLI (`panda`) that installs a user's own builds from a priv
 ## Rules that are easy to break
 
 - Use the words of `GLOSSARY.md`. No Formula, Cask, Tap or Bottle.
+- Examples a user can see (README, docs, site, `--help`, error hints) name made-up Packages: `tableminus` first, then `notes-pro-max-ultra`, `myfinalcut` and `notez`. Never name an app from the owner's own Registry there.
 - Pandabrew never builds a Package and never clones a Registry (ADR 0003).
 - The Manifest is written last in a Publish; `install` must never see a half-published Artifact.
 - Nothing Pandabrew did not install is replaced without the user's yes or `--force`, and what is replaced goes to the Trash, not away.
@@ -42,6 +44,12 @@ Pandabrew is a macOS CLI (`panda`) that installs a user's own builds from a priv
 - New dependencies must be at least 7 days old (`minimumReleaseAge` in `pnpm-workspace.yaml`); do not lower it.
 - `incur` is 0.x and pinned. Upgrade it on purpose and run the end-to-end tests against both builds.
 - The site's look is defined in `DESIGN.md`, its product facts in `PRODUCT.md`. Next.js 16 differs from older versions: read `website/node_modules/next/dist/docs/` before changing framework code.
+
+## CI
+
+- `lint`, `typecheck`, `build` and `test` in `.github/workflows/` run on every pull request to `main` and on `main` itself.
+- `build` makes the npm bundle and the standalone binary, runs the end-to-end tests against each, and builds the site.
+- `test` and the CLI job of `build` need macOS runners; `test` runs on Node.js 24 and 26. When GitHub has no runner free, a job is cancelled with "The job was not acquired by Runner": no test ran. Rerun it with `gh run rerun <run-id> --failed`. A job that ran and failed is a real failure.
 
 ## Releasing
 

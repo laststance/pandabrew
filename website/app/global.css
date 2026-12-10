@@ -46,7 +46,6 @@
   --color-bamboo: var(--bamboo);
   --color-bamboo-deep: var(--bamboo-deep);
   --color-bamboo-ink: var(--bamboo-ink);
-  --color-blush: var(--blush);
   --color-terminal: var(--terminal);
   --color-terminal-foreground: var(--terminal-foreground);
   --color-terminal-muted: var(--terminal-muted);
@@ -93,7 +92,6 @@
   --bamboo: #6dbe5a;
   --bamboo-deep: #2f7a36;
   --bamboo-ink: #12240f;
-  --blush: #ffb3c1;
   --terminal: #161b18;
   --terminal-foreground: #e9efe7;
   --terminal-muted: #93a096;

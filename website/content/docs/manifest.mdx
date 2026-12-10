@@ -52,16 +52,16 @@ Each Artifact:
 | `apps`, `bins`               | The names of the Apps and Bins at the root of the archive                                                                                        |
 | `asset.id`                   | The id of the GitHub Release asset                                                                                                               |
 | `asset.name`                 | `<name>-<version>[_<revision>]-<arch>.tar.zst`                                                                                                   |
-| `asset.size`, `asset.sha256` | Size and SHA-256 of the archive, checked after every download                                                                                    |
+| `asset.size`, `asset.sha256` | Size and SHA-256 of the archive; the SHA-256 is checked after every download                                                                     |
 | `asset.tag`                  | The git tag of the Release: `<name>@<version>[_<revision>]`                                                                                      |
 
 ## The archive
 
-An Artifact is a tar archive compressed with Zstandard. Its root holds the Apps and Bins by name:
+An Artifact is a tar archive compressed with Zstandard. Its root holds the Apps and Bins by name. For a Package with one App and one Bin:
 
 ```
-TableMinus.app/
-strata
+NoteZ.app/
+notez
 ```
 
 To unpack one by hand: `zstd -dc tableminus-1.0.0-arm64.tar.zst | tar -x`.

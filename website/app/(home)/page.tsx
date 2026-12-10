@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   alternates: { canonical: '/' },
 }
 
-/** What the CLI prints when a build is published and then installed elsewhere. Only the Registry name is made up. */
+/** What the CLI prints when a build is published and then installed elsewhere. The Registry and the Package are made up. */
 const SESSION = [
   { kind: 'command', text: 'panda publish release/mac-arm64/TableMinus.app' },
   { kind: 'output', text: '🐼 Publishing tableminus 1.0.0 to you/my-apps' },

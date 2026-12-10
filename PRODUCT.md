@@ -52,14 +52,14 @@ Coding agents use the same CLI through `--json`, skills and MCP.
 ## Brand Commitments
 
 - Name: Pandabrew. Commands: `panda`, alias `pandabrew`.
-- Logo: the panda mug (`assets/logo.svg`), a mug with a panda's face and bamboo leaves for steam.
+- Logo: the panda mug (`assets/logo.svg`), a panda-faced mug of green tea with three bamboo leaves for steam.
 - Tone pinned by the owner: black and white with bamboo green as the accent, round and kawaii, light and dark.
 - The CLI's own voice: a panda emoji opens a step, a bamboo emoji closes it.
 
 ## Evidence on Hand
 
 - Real terminal output of `panda publish`, `install`, `list` and `search`, captured from the working CLI.
-- A real Registry with three Packages (rnote, key, strata); it is private, so the site shows its shape, not its content.
+- A real Registry (`laststance/pandabrew-registry`); it is private, so the site shows its shape with made-up Packages, not its content.
 - No users other than the owner, no testimonials, no benchmarks against other tools: none may be invented.
 
 ## Product Principles

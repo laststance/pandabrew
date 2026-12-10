@@ -23,6 +23,12 @@ npm install -g pandabrew
 
 Both give you the `panda` command (`pandabrew` is the same command under a longer name). The script puts a standalone binary into `~/.local/bin`; update it later with `panda --update`.
 
+To choose the folder or the version, give `bash` `PANDABREW_INSTALL_DIR` or `PANDABREW_VERSION`:
+
+```sh
+curl -fsSL https://pandabrew.laststance.io/install.sh | PANDABREW_VERSION=0.1.1 bash
+```
+
 ## Let Pandabrew reach GitHub
 
 Pandabrew has no login of its own. It uses the token of the [GitHub CLI](https://cli.github.com):
@@ -60,7 +66,7 @@ panda publish release/mac-arm64/TableMinus.app
 🎋 tableminus 1.0.0 published
 ```
 
-The name of the **Package** comes from the app (`TableMinus.app` becomes `tableminus`) and the **Version** from its `Info.plist`. An executable file works the same way and is installed as a command. See [Publishing](/docs/publishing).
+The name of the **Package** comes from the app (`TableMinus.app` becomes `tableminus`) and the **Version** from its `Info.plist`. An executable file is published the same way (give `--version` the first time) and is installed as a command. See [Publishing](/docs/publishing).
 
 ## Install it somewhere else
 
