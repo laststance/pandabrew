@@ -97,7 +97,7 @@ const REGISTRY_TREE = `you/my-apps                         private repository
 export default function HomePage() {
   return (
     <main className="flex flex-1 flex-col">
-      <section className="mx-auto grid w-full max-w-6xl items-center gap-x-12 gap-y-16 px-6 pt-14 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:pt-24 lg:pb-28">
+      <section className="mx-auto grid w-full max-w-6xl grid-cols-1 items-center gap-x-12 gap-y-16 px-6 pt-14 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:pt-24 lg:pb-28">
         <div>
           <h1 className="text-[clamp(2.5rem,6.2vw,4.5rem)] leading-[1.04] font-black tracking-[-0.02em]">
             Homebrew for the apps you build yourself.
@@ -136,7 +136,7 @@ export default function HomePage() {
       </section>
 
       <section aria-labelledby="facts" className="border-y bg-muted/60">
-        <div className="mx-auto grid w-full max-w-6xl gap-x-16 gap-y-10 px-6 py-20 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,2fr)]">
+        <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-x-16 gap-y-10 px-6 py-20 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,2fr)]">
           <h2 id="facts" className="text-3xl font-black tracking-tight sm:text-4xl">
             A package manager for an audience of one.
           </h2>
@@ -153,7 +153,7 @@ export default function HomePage() {
 
       <section
         aria-labelledby="anatomy"
-        className="mx-auto grid w-full max-w-6xl items-start gap-x-16 gap-y-8 px-6 py-24 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,2fr)]"
+        className="mx-auto grid w-full max-w-6xl grid-cols-1 items-start gap-x-16 gap-y-8 px-6 py-24 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,2fr)]"
       >
         <div>
           <h2 id="anatomy" className="text-3xl font-black tracking-tight sm:text-4xl">

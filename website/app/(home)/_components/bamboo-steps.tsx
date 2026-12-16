@@ -18,7 +18,7 @@ type Step = {
  */
 export function BambooSteps({ steps }: { steps: Step[] }) {
   return (
-    <ol className="grid gap-x-3 gap-y-10 md:grid-cols-3">
+    <ol className="grid grid-cols-1 gap-x-3 gap-y-10 md:grid-cols-3">
       {steps.map((step) => (
         <li key={step.title} className="flex flex-col">
           {/* A segment of the stalk: a rounded bar with a node at its end. */}
