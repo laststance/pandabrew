@@ -91,8 +91,14 @@ export function registerUnpublishCommand(cli: PandaCli): void {
           packages.push(outcome)
         }
 
+        const seenUninstalls = new Set<string>()
         const uninstallCtas = packages
-          .filter((entry) => entry.status === 'unpublished' && entry.installedAffected)
+          .filter((entry) => {
+            if (entry.status !== 'unpublished' || !entry.installedAffected) return false
+            if (seenUninstalls.has(entry.name)) return false
+            seenUninstalls.add(entry.name)
+            return true
+          })
           .map((entry) => ({
             command: `uninstall ${entry.name}`,
             description: 'remove it from this Mac too',

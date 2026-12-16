@@ -409,11 +409,11 @@ export class Registry {
           return `Release "${tag}" holds different assets than expected; left untouched.`
         }
         await this.#github.deleteRelease(this.repo, release.id)
-      }
-      // Only delete the git tag when no replacement Release has attached to it in the meantime.
-      const replacement = await this.#github.getReleaseByTag(this.repo, tag)
-      if (replacement !== undefined) {
-        return `A new Release now uses tag "${tag}"; tag left untouched.`
+        // Only delete the git tag when no replacement Release has attached to it in the meantime.
+        const replacement = await this.#github.getReleaseByTag(this.repo, tag)
+        if (replacement !== undefined) {
+          return `A new Release now uses tag "${tag}"; tag left untouched.`
+        }
       }
       await this.#github.deleteTag(this.repo, tag)
       return undefined

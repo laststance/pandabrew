@@ -705,3 +705,39 @@ test('uses made-up repository names in registry help examples', async () => {
   expect(initHelp.stdout).toContain('you/my-apps')
   expect(initHelp.stdout).not.toContain('pandabrew-registry')
 })
+
+test('suggests uninstall only once when multiple unpublished targets affect the same installed Package', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await panda(world, ['publish', app])
+  await panda(world, ['install', 'hello'])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  await panda(world, ['publish', app])
+
+  // Act
+  const result = await panda(world, [
+    'unpublish',
+    'hello@1.0.0',
+    'hello',
+    '--force',
+    '--json',
+    '--full-output',
+  ])
+
+  // Assert
+  expect(result.code).toBe(0)
+  expect(result.json()).toMatchObject({
+    ok: true,
+    meta: {
+      cta: {
+        commands: [
+          {
+            command: 'panda uninstall hello',
+            description: 'remove it from this Mac too',
+          },
+        ],
+      },
+    },
+  })
+})
