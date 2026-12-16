@@ -193,6 +193,7 @@ export async function publishPackage(
         bins: outcome.bins,
         archive: { file, ...archive },
         now: context.now(),
+        expectedExisting: manifest !== undefined,
       },
       {
         onAttempt(_actualRevision, assetFileName) {

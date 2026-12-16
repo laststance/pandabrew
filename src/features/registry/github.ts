@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { rename, rm } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
@@ -21,6 +21,19 @@ const DEFAULT_IDLE_TIMEOUT_MS = 60_000
 const MAX_IDLE_TIMEOUT_MS = 2_147_483_647
 /** Bounds read-ahead on upload streams so stalls stop progress reporting promptly. */
 const UPLOAD_CHUNK_BYTES = 16 * 1024
+/** Errors produced from definitive HTTP 4xx refusals (never timeouts or 5xx). */
+const definitiveRefusals = new WeakSet<PandaError>()
+
+/** Marks a `PandaError` as a definitive HTTP 4xx rejection so callers know GitHub did not apply a write. */
+function markDefinitive(error: PandaError): PandaError {
+  definitiveRefusals.add(error)
+  return error
+}
+
+/** True when GitHub explicitly rejected the request with HTTP 4xx (not a timeout, network drop, or 5xx). */
+export function isDefinitiveRefusal(error: unknown): boolean {
+  return error instanceof PandaError && definitiveRefusals.has(error)
+}
 
 const RepoSchema = z.object({
   full_name: z.string(),
@@ -210,10 +223,12 @@ export class GitHubClient {
     if (file.encoding === 'base64')
       return { text: Buffer.from(file.content, 'base64').toString('utf8'), sha: file.sha }
 
-    // Files over 1 MB come without content: ask for the raw bytes.
-    const raw = await this.#send('GET', url, {
-      headers: { accept: 'application/vnd.github.raw+json' },
-    })
+    // Files over 1 MB come without content: fetch the exact blob by SHA so bytes and SHA stay bound.
+    const raw = await this.#send(
+      'GET',
+      `${this.#apiUrl}/repos/${repo}/git/blobs/${encodeURIComponent(file.sha)}`,
+      { headers: { accept: 'application/vnd.github.raw+json' } },
+    )
     return { text: await raw.text(), sha: file.sha }
   }
 
@@ -273,7 +288,9 @@ export class GitHubClient {
           `${filePath} changed in ${repo} while it was being updated.`,
         )
       }
-      throw new PandaError('GITHUB_ERROR', `GitHub refused to write ${filePath}: ${message}`)
+      throw markDefinitive(
+        new PandaError('GITHUB_ERROR', `GitHub refused to write ${filePath}: ${message}`),
+      )
     }
   }
 
@@ -368,6 +385,25 @@ export class GitHubClient {
     await this.#send('DELETE', `${this.#apiUrl}/repos/${repo}/releases/${releaseId}`, {
       allow: [404],
     })
+  }
+
+  /**
+   * Checks whether a git tag ref already exists in the repository.
+   *
+   * Used before `createRelease` so upload-failure rollback never deletes a pre-existing bare git tag.
+   *
+   * @param repo - `owner/name`.
+   * @param tag - Tag name.
+   * @returns `true` when `refs/tags/<tag>` already exists, `false` on 404.
+   */
+  async hasTag(repo: string, tag: string): Promise<boolean> {
+    const response = await this.#send(
+      'GET',
+      `${this.#apiUrl}/repos/${repo}/git/ref/tags/${encodeURIComponent(tag)}`,
+      { allow: [404] },
+    )
+    await response.body?.cancel().catch(() => {})
+    return response.status !== 404
   }
 
   /**
@@ -468,7 +504,7 @@ export class GitHubClient {
     onProgress?: (receivedBytes: number, totalBytes: number | undefined) => void,
   ): Promise<{ size: number; sha256: string } | undefined> {
     let guard = createIdleGuard(this.#idleTimeoutMs, 'download')
-    let fileOpened = false
+    let tempPath: string | undefined
     try {
       const opened = await this.#openAssetStream(repo, assetId, guard)
       if (opened === undefined) return undefined
@@ -489,17 +525,19 @@ export class GitHubClient {
           done(null, chunk)
         },
       })
-      fileOpened = true
+      // Write to an exclusive sibling temp file so a failed open or stalled transfer never deletes an existing file.
+      tempPath = `${destination}.part-${randomBytes(6).toString('hex')}`
       await pipeline(
         Readable.fromWeb(response.body as unknown as NodeReadableStream),
         meter,
-        createWriteStream(destination),
+        createWriteStream(tempPath, { flags: 'wx' }),
         { signal: guard.signal },
       )
+      await rename(tempPath, destination)
+      tempPath = undefined
       return { size, sha256: hash.digest('hex') }
     } catch (error) {
-      // Remove only a partial file that this transfer actually created.
-      if (fileOpened) await rm(destination, { force: true }).catch(() => {})
+      if (tempPath !== undefined) await rm(tempPath, { force: true }).catch(() => {})
       if (guard.timedOut()) throw guard.error()
       if (error instanceof PandaError) throw error
       throw new PandaError('GITHUB_ERROR', `The download was interrupted: ${errorMessage(error)}`, {
@@ -778,25 +816,32 @@ async function readMessage(response: Response): Promise<string> {
 async function toError(method: string, url: string, response: Response): Promise<PandaError> {
   const message = await readMessage(response)
   if (response.status === 401) {
-    return new PandaError('NO_TOKEN', 'GitHub rejected the token.', {
-      hint: 'Run `gh auth login`, or set PANDABREW_GITHUB_TOKEN to a token that can read the Registry.',
-    })
+    return markDefinitive(
+      new PandaError('NO_TOKEN', 'GitHub rejected the token.', {
+        hint: 'Run `gh auth login`, or set PANDABREW_GITHUB_TOKEN to a token that can read the Registry.',
+      }),
+    )
   }
   if (
     response.status === 429 ||
     (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0')
   ) {
-    return new PandaError('GITHUB_ERROR', "GitHub's rate limit is used up.", {
-      hint: 'Wait a few minutes and try again.',
-    })
+    return markDefinitive(
+      new PandaError('GITHUB_ERROR', "GitHub's rate limit is used up.", {
+        hint: 'Wait a few minutes and try again.',
+      }),
+    )
   }
   if (response.status === 403) {
-    return new PandaError('GITHUB_ERROR', `GitHub refused the request: ${message}`, {
-      hint: 'The token may lack the "repo" scope, or write access to the Registry.',
-    })
+    return markDefinitive(
+      new PandaError('GITHUB_ERROR', `GitHub refused the request: ${message}`, {
+        hint: 'The token may lack the "repo" scope, or write access to the Registry.',
+      }),
+    )
   }
-  return new PandaError(
+  const error = new PandaError(
     'GITHUB_ERROR',
     `GitHub answered ${response.status} to ${method} ${new URL(url).pathname}: ${message}`,
   )
+  return response.status >= 400 && response.status < 500 ? markDefinitive(error) : error
 }

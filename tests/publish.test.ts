@@ -748,3 +748,64 @@ test('marks only the winning first Publish as newPackage when two Macs race on a
   expect(second.status).toBe('published')
   expect(second.newPackage).toBe(false)
 })
+
+test('preserves a pre-existing bare git tag when upload fails and rolls back its Release', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.repo.tags.add('hello@1.0.0')
+  world.github.failNext({ method: 'POST', path: /\/releases\/\d+\/assets$/ }, 500, 'upload failed')
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(world.repo.releases).toEqual([])
+  expect(world.repo.tags.has('hello@1.0.0')).toBe(true)
+})
+
+test('names the occupied Release tags and recovery hint when five abandoned Releases block a Version', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  for (let revision = 0; revision < 5; revision++) {
+    const tag = revision === 0 ? 'hello@1.0.0' : `hello@1.0.0_${revision}`
+    const title = revision === 0 ? 'hello 1.0.0' : `hello 1.0.0_${revision}`
+    world.repo.releases.push({ id: 900 + revision, tag, name: title, body: '', assets: [] })
+    world.repo.tags.add(tag)
+  }
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(error.message).toContain(
+    'hello@1.0.0, hello@1.0.0_1, hello@1.0.0_2, hello@1.0.0_3, hello@1.0.0_4',
+  )
+  expect(error.hint).toContain('delete abandoned Releases on GitHub')
+})
+
+test('refuses to resurrect an existing Package that was unpublished before Release claim even with --force', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  // Delete packages/hello.json right before publishArtifact reads it (after publishPackage saw it).
+  world.github.beforeNext({ method: 'GET', path: /\/contents\/packages\/hello\.json$/ }, () => {
+    // First GET is publishPackage's initial read; remove before the second GET inside publishArtifact.
+    world.github.beforeNext({ method: 'GET', path: /\/contents\/packages\/hello\.json$/ }, () => {
+      world.repo.files.delete('packages/hello.json')
+    })
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app], { force: true }))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(world.manifest('hello')).toBe(undefined)
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
+})

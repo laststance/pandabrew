@@ -571,3 +571,30 @@ test('does not flag a local Receipt from a different Registry as installedLocall
   expect(outcome.installedLocally).toBe(false)
   expect(outcome.installedAffected).toBe(false)
 })
+
+test('refuses to delete a sibling Package tag whose name starts with this Package plus a hyphen', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Tools.app', { version: '1.0.0' })], {
+    name: 'hello-tools',
+  })
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })], {
+    name: 'hello',
+  })
+  const siblingArtifact = world.manifest('hello-tools')!.artifacts[0]!
+  const helloManifest = world.manifest('hello')!
+  helloManifest.artifacts[0]!.asset.tag = siblingArtifact.asset.tag
+  helloManifest.artifacts[0]!.asset.id = siblingArtifact.asset.id
+  world.repo.files.set('packages/hello.json', `${JSON.stringify(helloManifest, null, 2)}\n`)
+  // Also drop the sibling Release to prove the bare tag is not deleted either.
+  world.repo.releases = world.repo.releases.filter((release) => release.tag !== 'hello-tools@1.0.0')
+
+  // Act
+  const outcome = await world.unpublish('hello')
+
+  // Assert
+  expect(outcome.warnings).toEqual([
+    'Tag "hello-tools@1.0.0" does not belong to Package "hello"; left untouched.',
+  ])
+  expect(world.repo.tags.has('hello-tools@1.0.0')).toBe(true)
+})

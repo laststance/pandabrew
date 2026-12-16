@@ -393,3 +393,48 @@ test('preserves the error message on 422 payloads with string or nullable errors
   expect(error.code).toBe('GITHUB_ERROR')
   expect(error.message).toBe('GitHub refused to create Release tableminus@1.0.0: Validation Failed')
 })
+
+test('fetches files over 1 MB by their observed git blob SHA so bytes and SHA stay bound', async () => {
+  // Arrange
+  const seenPaths: string[] = []
+  const origin = await startServer((request, response) => {
+    seenPaths.push(request.url ?? '')
+    if (request.url?.includes('/contents/')) {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ type: 'file', sha: 'deadbeef', content: '', encoding: 'none' }))
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/plain' })
+    response.end('{"schemaVersion":1}')
+  })
+  const client = new GitHubClient({ token: 'tok', apiUrl: origin })
+
+  // Act
+  const file = await client.getFile('you/my-apps', 'packages/tableminus.json')
+
+  // Assert
+  expect(file).toEqual({ text: '{"schemaVersion":1}', sha: 'deadbeef' })
+  expect(seenPaths).toEqual([
+    '/repos/you/my-apps/contents/packages/tableminus.json',
+    '/repos/you/my-apps/git/blobs/deadbeef',
+  ])
+})
+
+test('preserves an existing destination file when a download stalls mid-transfer', async () => {
+  // Arrange
+  const origin = await startServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': '100' })
+    response.write(Buffer.from('partial'))
+  })
+  const dir = await tempDir('download-preserve-')
+  const destination = path.join(dir, 'existing.tar.zst')
+  await writeFile(destination, 'keep-existing')
+  const client = new GitHubClient({ token: 'tok', apiUrl: origin, idleTimeoutMs: 120 })
+
+  // Act
+  const error = await pandaErrorOf(client.downloadAsset('you/my-apps', 42, destination))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(await readFile(destination, 'utf8')).toBe('keep-existing')
+})

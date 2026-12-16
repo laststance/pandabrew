@@ -387,6 +387,13 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
       response.writeHead(204).end()
       return true
     }
+    const singleTagRef = /^\/git\/ref\/tags\/(.+)$/.exec(rest)
+    if (method === 'GET' && singleTagRef) {
+      const tag = decodeURIComponent(singleTagRef[1] ?? '')
+      if (repo.tags.has(tag)) json(response, 200, { ref: `refs/tags/${tag}` })
+      else json(response, 404, { message: 'Not Found' })
+      return true
+    }
     const tagRef = /^\/git\/refs\/tags\/(.+)$/.exec(rest)
     if (method === 'DELETE' && tagRef) {
       if (repo.tags.delete(decodeURIComponent(tagRef[1] ?? ''))) response.writeHead(204).end()

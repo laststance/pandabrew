@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises'
 
 import { PandaError } from '../../core/errors.ts'
+import { isDefinitiveRefusal } from './github.ts'
 import type { GitHubClient, Release, UploadedAsset } from './github.ts'
 import {
   MANIFESTS_DIR,
@@ -40,6 +41,8 @@ export type PublishInput = {
   archive: { file: string; size: number; sha256: string }
   /** The time recorded as `publishedAt`. */
   now: Date
+  /** True when the caller already saw a Manifest for this Package and must not silently resurrect a deleted one. */
+  expectedExisting?: boolean
 }
 
 /** Callbacks invoked during {@link Registry.publishArtifact}. */
@@ -197,59 +200,29 @@ export class Registry {
     callbacks: PublishCallbacks = {},
   ): Promise<{ artifact: Artifact; manifest: Manifest; created: boolean }> {
     let minRevision = 0
+    const occupiedTags: string[] = []
     for (let attempt = 1; attempt <= PUBLISH_ATTEMPTS; attempt++) {
       const current = await this.readManifestSnapshot(input.name)
+      if (input.expectedExisting && current === undefined) throw publishedMeanwhile(input.name)
       callbacks.validateManifest?.(current?.manifest)
       const revision = Math.max(nextRevision(current?.manifest, input.version), minRevision)
       const tag = releaseTag(input.name, input.version, revision)
-      const shown = formatVersion(input.version, revision)
-      const title = `${input.name} ${shown}`
-
-      let release: Release
-      try {
-        release = await this.#github.createRelease(this.repo, {
-          tag,
-          name: title,
-          body: [
-            `Pandabrew Artifact of \`${input.name}\` ${shown} (${input.arch}).`,
-            '',
-            `Install it with \`panda install ${input.name}@${shown}\`.`,
-            '',
-            `SHA-256: \`${input.archive.sha256}\``,
-          ].join('\n'),
-        })
-      } catch (error) {
-        if (!(error instanceof PandaError && error.code === 'CONFLICT')) throw error
-        // A Release already exists on this tag: inspect without ever deleting it.
-        const existing = await this.#github.getReleaseByTag(this.repo, tag)
-        if (existing !== undefined && existing.name !== title) {
-          throw new PandaError(
-            'CONFLICT',
-            `The Release "${existing.name}" already uses the tag ${tag} in ${this.repo}, and no Publish of ${input.name} made it.`,
-            { hint: 'Rename or delete that Release on GitHub, then publish again.' },
-          )
-        }
-        // Another Publish of this Package owns this Revision (in-flight or already committed):
-        // advance past it so concurrent Macs never destroy each other's Releases.
+      const claimed = await this.#claimRelease(input, tag, formatVersion(input.version, revision))
+      if (claimed === undefined) {
+        occupiedTags.push(tag)
         minRevision = revision + 1
         continue
       }
 
       const name = assetName(input.name, input.version, revision, input.arch)
       callbacks.onAttempt?.(revision, name)
-      let asset: UploadedAsset
-      try {
-        asset = await this.#github.uploadAsset(
-          this.repo,
-          release.id,
-          { name, file: input.archive.file, size: input.archive.size },
-          callbacks.onUpload,
-        )
-      } catch (error) {
-        // Upload failed before any Manifest pointed here: remove only our own Release.
-        await this.#cleanupOwnRelease(release.id, tag)
-        throw error
-      }
+      const asset = await this.#uploadOrRollback(
+        claimed.release.id,
+        tag,
+        claimed.deleteTagOnRollback,
+        { name, file: input.archive.file, size: input.archive.size },
+        callbacks.onUpload,
+      )
 
       const artifact: Artifact = {
         version: input.version,
@@ -266,12 +239,71 @@ export class Registry {
         input,
         artifact,
         current,
-        release.id,
+        claimed.release.id,
+        claimed.deleteTagOnRollback,
         callbacks.validateManifest,
       )
       return { artifact, manifest, created }
     }
-    throw publishedMeanwhile(input.name)
+    throw new PandaError(
+      'CONFLICT',
+      `The tags ${occupiedTags.join(', ')} already have Releases in ${this.repo}.`,
+      {
+        hint: 'Wait for any in-flight Publish to finish, or delete abandoned Releases on GitHub before publishing again.',
+      },
+    )
+  }
+
+  /** Atomically claims a Release slot; returns `undefined` when another Publish of this Package already owns it. */
+  async #claimRelease(
+    input: PublishInput,
+    tag: string,
+    shown: string,
+  ): Promise<{ release: Release; deleteTagOnRollback: boolean } | undefined> {
+    const title = `${input.name} ${shown}`
+    const tagExistedBefore = await this.#github.hasTag(this.repo, tag)
+    try {
+      const release = await this.#github.createRelease(this.repo, {
+        tag,
+        name: title,
+        body: [
+          `Pandabrew Artifact of \`${input.name}\` ${shown} (${input.arch}).`,
+          '',
+          `Install it with \`panda install ${input.name}@${shown}\`.`,
+          '',
+          `SHA-256: \`${input.archive.sha256}\``,
+        ].join('\n'),
+      })
+      return { release, deleteTagOnRollback: !tagExistedBefore }
+    } catch (error) {
+      if (!(error instanceof PandaError && error.code === 'CONFLICT')) throw error
+      // A Release already exists on this tag: inspect without ever deleting it.
+      const existing = await this.#github.getReleaseByTag(this.repo, tag)
+      if (existing !== undefined && existing.name !== title) {
+        throw new PandaError(
+          'CONFLICT',
+          `The Release "${existing.name}" already uses the tag ${tag} in ${this.repo}, and no Publish of ${input.name} made it.`,
+          { hint: 'Rename or delete that Release on GitHub, then publish again.' },
+        )
+      }
+      return undefined
+    }
+  }
+
+  /** Uploads an asset to our newly claimed Release, rolling back only our own Release on failure. */
+  async #uploadOrRollback(
+    releaseId: number,
+    tag: string,
+    deleteTagOnRollback: boolean,
+    asset: { name: string; file: string; size: number },
+    onUpload?: (sentBytes: number) => void,
+  ): Promise<UploadedAsset> {
+    try {
+      return await this.#github.uploadAsset(this.repo, releaseId, asset, onUpload)
+    } catch (error) {
+      await this.#cleanupOwnRelease(releaseId, tag, deleteTagOnRollback)
+      throw error
+    }
   }
 
   /**
@@ -413,13 +445,13 @@ export class Registry {
     return warnings
   }
 
-  /** Deletes one Release (after verifying Package tag prefix and asset ownership) and its git tag. */
+  /** Deletes one Release (after verifying exact Artifact tag format and asset ownership) and its git tag. */
   async #cleanupSingleTag(
     name: string,
     tag: string,
     artifacts: Artifact[],
   ): Promise<string | undefined> {
-    if (!tagBelongsToPackage(tag, name)) {
+    if (!tagMatchesArtifacts(tag, name, artifacts)) {
       return `Tag "${tag}" does not belong to Package "${name}"; left untouched.`
     }
     try {
@@ -459,6 +491,7 @@ export class Registry {
     artifact: Artifact,
     initial: ManifestSnapshot | undefined,
     releaseId: number,
+    deleteTagOnRollback: boolean,
     validateManifest?: (manifest: Manifest | undefined) => void,
   ): Promise<{ manifest: Manifest; created: boolean }> {
     let current = initial
@@ -470,18 +503,30 @@ export class Registry {
           current,
           releaseId,
           artifact,
+          deleteTagOnRollback,
           validateManifest,
         )
       }
-      const committed = await this.#tryPutManifest(input, artifact, current, releaseId)
+      const committed = await this.#tryPutManifest(
+        input,
+        artifact,
+        current,
+        releaseId,
+        deleteTagOnRollback,
+      )
       if (committed !== undefined) return committed
 
-      current = await this.#refreshManifestOrRollback(input.name, releaseId, artifact.asset.tag)
+      current = await this.#refreshManifestOrRollback(
+        input.name,
+        releaseId,
+        artifact.asset.tag,
+        deleteTagOnRollback,
+      )
       const taken = hasRevision(current?.manifest, artifact.version, artifact.revision)
       if (!taken && attempt < WRITE_ATTEMPTS) continue
 
       // Someone else owns this Version and Revision now, or the file keeps changing: withdraw our Release.
-      if (!taken) await this.#cleanupOwnRelease(releaseId, artifact.asset.tag)
+      if (!taken) await this.#cleanupOwnRelease(releaseId, artifact.asset.tag, deleteTagOnRollback)
       throw publishedMeanwhile(input.name)
     }
   }
@@ -493,14 +538,21 @@ export class Registry {
     current: ManifestSnapshot | undefined,
     releaseId: number,
     artifact: Artifact,
+    deleteTagOnRollback: boolean,
     validateManifest: ((manifest: Manifest | undefined) => void) | undefined,
   ): Promise<void> {
     // Never silently resurrect a Package that was unpublished while this upload was in flight.
     if (initial !== undefined && current === undefined) {
-      await this.#cleanupOwnRelease(releaseId, artifact.asset.tag)
+      await this.#cleanupOwnRelease(releaseId, artifact.asset.tag, deleteTagOnRollback)
       throw publishedMeanwhile(name)
     }
-    await this.#revalidateBeforeRetry(current?.manifest, releaseId, artifact, validateManifest)
+    await this.#revalidateBeforeRetry(
+      current?.manifest,
+      releaseId,
+      artifact,
+      deleteTagOnRollback,
+      validateManifest,
+    )
   }
 
   /** Reads a fresh Manifest after a 409, withdrawing our unreferenced Release if the read itself fails. */
@@ -508,11 +560,12 @@ export class Registry {
     name: string,
     releaseId: number,
     tag: string,
+    deleteTagOnRollback: boolean,
   ): Promise<ManifestSnapshot | undefined> {
     try {
       return await this.readManifestSnapshot(name)
     } catch (error) {
-      await this.#cleanupOwnRelease(releaseId, tag)
+      await this.#cleanupOwnRelease(releaseId, tag, deleteTagOnRollback)
       throw error
     }
   }
@@ -523,6 +576,7 @@ export class Registry {
     artifact: Artifact,
     current: ManifestSnapshot | undefined,
     releaseId: number,
+    deleteTagOnRollback: boolean,
   ): Promise<{ manifest: Manifest; created: boolean } | undefined> {
     const manifest = appendArtifact(current?.manifest, input.name, input.description, artifact)
     const shown = formatVersion(artifact.version, artifact.revision)
@@ -545,8 +599,10 @@ export class Registry {
         ) {
           return { manifest: verified.snapshot.manifest, created: current === undefined }
         }
-        // GitHub is reachable and definitely did not commit our Artifact: clean up our Release.
-        await this.#cleanupOwnRelease(releaseId, artifact.asset.tag)
+        // Only withdraw our Release on a definitive HTTP 4xx rejection; a client timeout or 5xx may still commit.
+        if (isDefinitiveRefusal(error)) {
+          await this.#cleanupOwnRelease(releaseId, artifact.asset.tag, deleteTagOnRollback)
+        }
       }
       throw error
     }
@@ -568,21 +624,23 @@ export class Registry {
     manifest: Manifest | undefined,
     releaseId: number,
     artifact: Artifact,
+    deleteTagOnRollback: boolean,
     validateManifest: ((manifest: Manifest | undefined) => void) | undefined,
   ): Promise<void> {
     if (validateManifest === undefined) return
     try {
       validateManifest(manifest)
     } catch (error) {
-      await this.#cleanupOwnRelease(releaseId, artifact.asset.tag)
+      await this.#cleanupOwnRelease(releaseId, artifact.asset.tag, deleteTagOnRollback)
       throw error
     }
   }
 
-  /** Best-effort removal of a Release this Publish created itself, leaving any reused tag alone. */
-  async #cleanupOwnRelease(releaseId: number, tag: string): Promise<void> {
+  /** Best-effort removal of a Release this Publish created itself, leaving pre-existing or reused tags alone. */
+  async #cleanupOwnRelease(releaseId: number, tag: string, deleteTag: boolean): Promise<void> {
     try {
       await this.#github.deleteRelease(this.repo, releaseId)
+      if (!deleteTag) return
       const replacement = await this.#github.getReleaseByTag(this.repo, tag)
       if (replacement === undefined) await this.#github.deleteTag(this.repo, tag)
     } catch {
@@ -642,9 +700,14 @@ export class Registry {
   }
 }
 
-/** True when `tag` matches Pandabrew's current (`name@...`) or legacy (`name-...`) tag format for `name`. */
-function tagBelongsToPackage(tag: string, name: string): boolean {
-  return tag.startsWith(`${name}@`) || tag.startsWith(`${name}-`)
+/** True when `tag` matches the exact modern (`name@ver[_rev]`) or legacy (`name-ver[_rev]`) tag of every Artifact. */
+function tagMatchesArtifacts(tag: string, name: string, artifacts: Artifact[]): boolean {
+  return artifacts.every((artifact) => {
+    const shown = formatVersion(artifact.version, artifact.revision)
+    return (
+      tag === releaseTag(name, artifact.version, artifact.revision) || tag === `${name}-${shown}`
+    )
+  })
 }
 
 /** Groups Artifacts by their Release git tag so each Release is checked once. */
