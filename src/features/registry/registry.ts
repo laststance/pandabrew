@@ -231,8 +231,7 @@ export class Registry {
         }
         // Another Publish of this Package owns this Revision (in-flight or already committed):
         // advance past it so concurrent Macs never destroy each other's Releases.
-        const fresh = await this.readManifestSnapshot(input.name)
-        minRevision = Math.max(nextRevision(fresh?.manifest, input.version), revision + 1)
+        minRevision = revision + 1
         continue
       }
 
@@ -263,14 +262,14 @@ export class Registry {
         asset: { id: asset.id, name, size: input.archive.size, sha256: input.archive.sha256, tag },
       }
 
-      const manifest = await this.#commitManifest(
+      const { manifest, created } = await this.#commitManifest(
         input,
         artifact,
         current,
         release.id,
         callbacks.validateManifest,
       )
-      return { artifact, manifest, created: current === undefined }
+      return { artifact, manifest, created }
     }
     throw publishedMeanwhile(input.name)
   }
@@ -290,7 +289,7 @@ export class Registry {
    */
   async unpublishArtifacts(input: UnpublishInput): Promise<UnpublishRegistryResult> {
     const { removed, remainingManifest } = await this.#commitUnpublishManifest(input)
-    const warnings = await this.#cleanupUnpublishedReleases(removed, remainingManifest)
+    const warnings = await this.#cleanupUnpublishedReleases(input.name, removed, remainingManifest)
     return {
       removed,
       packageRemoved: remainingManifest === undefined,
@@ -325,10 +324,14 @@ export class Registry {
       })
       if (!deleted) throw packageNotFound(this.repo, input.name)
     } catch (error) {
+      if (error instanceof PandaError && error.code === 'PACKAGE_NOT_FOUND') throw error
       // Never auto-retry a Manifest deletion: a concurrent Publish may have added an unapproved Artifact.
       if (error instanceof PandaError && error.code === 'CONFLICT') {
         throw changedMeanwhile(this.repo, input.name)
       }
+      // Reconcile a dropped response or 502: if GitHub already deleted the Manifest, proceed to Release cleanup.
+      const verified = await this.#probeManifestSnapshot(input.name)
+      if (verified.known && verified.snapshot === undefined) return
       throw error
     }
   }
@@ -350,7 +353,16 @@ export class Registry {
         })
         return { removed: [removed], remainingManifest: remaining }
       } catch (error) {
-        if (!(error instanceof PandaError && error.code === 'CONFLICT')) throw error
+        if (!(error instanceof PandaError && error.code === 'CONFLICT')) {
+          // Reconcile a dropped response or 502: if the pinned asset is already gone, proceed to Release cleanup.
+          const verified = await this.#probeManifestSnapshot(input.name)
+          const gone =
+            verified.known &&
+            verified.snapshot !== undefined &&
+            !verified.snapshot.manifest.artifacts.some((other) => other.asset.id === target.assetId)
+          if (gone) return { removed: [removed], remainingManifest: verified.snapshot!.manifest }
+          throw error
+        }
       }
       if (attempt >= WRITE_ATTEMPTS) throw changedMeanwhile(this.repo, input.name)
       current = await this.readManifestSnapshot(input.name)
@@ -385,6 +397,7 @@ export class Registry {
    * ownership mismatch is surfaced as a warning naming the exact tag.
    */
   async #cleanupUnpublishedReleases(
+    name: string,
     removed: Artifact[],
     remainingManifest: Manifest | undefined,
   ): Promise<string[]> {
@@ -394,14 +407,21 @@ export class Registry {
 
     for (const [tag, artifacts] of byTag) {
       if (remainingTags.has(tag)) continue
-      const warning = await this.#cleanupSingleTag(tag, artifacts)
+      const warning = await this.#cleanupSingleTag(name, tag, artifacts)
       if (warning !== undefined) warnings.push(warning)
     }
     return warnings
   }
 
-  /** Deletes one Release (after verifying asset ownership) and its git tag; returns a warning on issue. */
-  async #cleanupSingleTag(tag: string, artifacts: Artifact[]): Promise<string | undefined> {
+  /** Deletes one Release (after verifying Package tag prefix and asset ownership) and its git tag. */
+  async #cleanupSingleTag(
+    name: string,
+    tag: string,
+    artifacts: Artifact[],
+  ): Promise<string | undefined> {
+    if (!tagBelongsToPackage(tag, name)) {
+      return `Tag "${tag}" does not belong to Package "${name}"; left untouched.`
+    }
     try {
       const release = await this.#github.getReleaseByTag(this.repo, tag)
       if (release !== undefined) {
@@ -418,8 +438,8 @@ export class Registry {
       await this.#github.deleteTag(this.repo, tag)
       return undefined
     } catch (error) {
-      if (!(error instanceof PandaError)) throw error
-      return `Could not clean up Release "${tag}": ${error.message}`
+      const detail = error instanceof Error ? error.message : String(error)
+      return `Could not clean up Release "${tag}": ${detail}`
     }
   }
 
@@ -440,17 +460,23 @@ export class Registry {
     initial: ManifestSnapshot | undefined,
     releaseId: number,
     validateManifest?: (manifest: Manifest | undefined) => void,
-  ): Promise<Manifest> {
+  ): Promise<{ manifest: Manifest; created: boolean }> {
     let current = initial
     for (let attempt = 1; ; attempt++) {
       if (attempt > 1) {
-        await this.#revalidateBeforeRetry(current?.manifest, releaseId, artifact, validateManifest)
+        await this.#prepareRetry(
+          input.name,
+          initial,
+          current,
+          releaseId,
+          artifact,
+          validateManifest,
+        )
       }
-      const committed = await this.#tryPutManifest(input, artifact, current)
+      const committed = await this.#tryPutManifest(input, artifact, current, releaseId)
       if (committed !== undefined) return committed
 
-      // The Manifest changed under us: decide again on the fresh one.
-      current = await this.readManifestSnapshot(input.name)
+      current = await this.#refreshManifestOrRollback(input.name, releaseId, artifact.asset.tag)
       const taken = hasRevision(current?.manifest, artifact.version, artifact.revision)
       if (!taken && attempt < WRITE_ATTEMPTS) continue
 
@@ -460,12 +486,44 @@ export class Registry {
     }
   }
 
-  /** Attempts one Manifest PUT; returns the committed Manifest, `undefined` on 409, or reconciles transport errors. */
+  /** Guarded retry check: blocks resurrecting a deleted Package and re-runs baseline validation. */
+  async #prepareRetry(
+    name: string,
+    initial: ManifestSnapshot | undefined,
+    current: ManifestSnapshot | undefined,
+    releaseId: number,
+    artifact: Artifact,
+    validateManifest: ((manifest: Manifest | undefined) => void) | undefined,
+  ): Promise<void> {
+    // Never silently resurrect a Package that was unpublished while this upload was in flight.
+    if (initial !== undefined && current === undefined) {
+      await this.#cleanupOwnRelease(releaseId, artifact.asset.tag)
+      throw publishedMeanwhile(name)
+    }
+    await this.#revalidateBeforeRetry(current?.manifest, releaseId, artifact, validateManifest)
+  }
+
+  /** Reads a fresh Manifest after a 409, withdrawing our unreferenced Release if the read itself fails. */
+  async #refreshManifestOrRollback(
+    name: string,
+    releaseId: number,
+    tag: string,
+  ): Promise<ManifestSnapshot | undefined> {
+    try {
+      return await this.readManifestSnapshot(name)
+    } catch (error) {
+      await this.#cleanupOwnRelease(releaseId, tag)
+      throw error
+    }
+  }
+
+  /** Attempts one Manifest PUT; returns the committed result, `undefined` on 409, or reconciles errors. */
   async #tryPutManifest(
     input: PublishInput,
     artifact: Artifact,
     current: ManifestSnapshot | undefined,
-  ): Promise<Manifest | undefined> {
+    releaseId: number,
+  ): Promise<{ manifest: Manifest; created: boolean } | undefined> {
     const manifest = appendArtifact(current?.manifest, input.name, input.description, artifact)
     const shown = formatVersion(artifact.version, artifact.revision)
     try {
@@ -474,15 +532,34 @@ export class Registry {
         message: `Publish ${input.name} ${shown}`,
         sha: current?.sha,
       })
-      return manifest
+      return { manifest, created: current === undefined }
     } catch (error) {
       if (error instanceof PandaError && error.code === 'CONFLICT') return undefined
       // A dropped response or 502 may follow a commit that GitHub already applied.
-      const verified = await this.readManifestSnapshot(input.name).catch(() => undefined)
-      if (verified?.manifest.artifacts.some((other) => other.asset.id === artifact.asset.id)) {
-        return verified.manifest
+      const verified = await this.#probeManifestSnapshot(input.name)
+      if (verified.known) {
+        if (
+          verified.snapshot?.manifest.artifacts.some(
+            (other) => other.asset.id === artifact.asset.id,
+          )
+        ) {
+          return { manifest: verified.snapshot.manifest, created: current === undefined }
+        }
+        // GitHub is reachable and definitely did not commit our Artifact: clean up our Release.
+        await this.#cleanupOwnRelease(releaseId, artifact.asset.tag)
       }
       throw error
+    }
+  }
+
+  /** Best-effort probe that distinguishes a confirmed Manifest read from an unreachable Registry. */
+  async #probeManifestSnapshot(
+    name: string,
+  ): Promise<{ known: true; snapshot: ManifestSnapshot | undefined } | { known: false }> {
+    try {
+      return { known: true, snapshot: await this.readManifestSnapshot(name) }
+    } catch {
+      return { known: false }
     }
   }
 
@@ -563,6 +640,11 @@ export class Registry {
       )
     }
   }
+}
+
+/** True when `tag` matches Pandabrew's current (`name@...`) or legacy (`name-...`) tag format for `name`. */
+function tagBelongsToPackage(tag: string, name: string): boolean {
+  return tag.startsWith(`${name}@`) || tag.startsWith(`${name}-`)
 }
 
 /** Groups Artifacts by their Release git tag so each Release is checked once. */

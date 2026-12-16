@@ -1,8 +1,7 @@
 import { z } from 'incur'
 
 import { formatBytes } from '../core/reporter.ts'
-import { unpublishPackage } from '../features/publish/unpublish.ts'
-import type { UnpublishOutcome } from '../features/publish/unpublish.ts'
+import { unpublishPackages } from '../features/publish/unpublish.ts'
 import { parsePackageSpec } from '../features/registry/manifest.ts'
 import { openRegistry, print, runCommand } from './runtime.ts'
 import type { PandaCli } from './runtime.ts'
@@ -58,22 +57,20 @@ export function registerUnpublishCommand(cli: PandaCli): void {
         // Syntax-validate every target before touching the Registry.
         const specs = c.args.packages.map(parsePackageSpec)
         const registry = await openRegistry(runtime)
-        const packages: UnpublishOutcome[] = []
-        // Process targets one by one so each may prompt independently.
-        for (const spec of specs) {
-          const outcome = await unpublishPackage(
-            {
-              registry,
-              receipts: runtime.receipts,
-              reporter: runtime.reporter,
-              prompter: runtime.prompter,
-            },
-            spec,
-            {
-              dryRun: c.options.dryRun ?? false,
-              force: c.options.force ?? false,
-            },
-          )
+        const packages = await unpublishPackages(
+          {
+            registry,
+            receipts: runtime.receipts,
+            reporter: runtime.reporter,
+            prompter: runtime.prompter,
+          },
+          specs,
+          {
+            dryRun: c.options.dryRun ?? false,
+            force: c.options.force ?? false,
+          },
+        )
+        for (const outcome of packages) {
           if (outcome.status === 'dry-run') {
             const totalBytes = outcome.removed.reduce((sum, item) => sum + item.size, 0)
             print(runtime, [
@@ -88,7 +85,6 @@ export function registerUnpublishCommand(cli: PandaCli): void {
               `Registry   ${outcome.registry}`,
             ])
           }
-          packages.push(outcome)
         }
 
         const seenUninstalls = new Set<string>()

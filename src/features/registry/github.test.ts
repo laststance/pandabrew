@@ -272,3 +272,124 @@ test('reports HTTP 429 as a rate limit error', async () => {
   expect(error.message).toBe("GitHub's rate limit is used up.")
   expect(error.hint).toBe('Wait a few minutes and try again.')
 })
+
+test('handles 200, 404 and 409 responses in deleteFile', async () => {
+  // Arrange
+  let call = 0
+  const origin = await startServer((_request, response) => {
+    call++
+    if (call === 1) {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ commit: { sha: 'c1' } }))
+      return
+    }
+    if (call === 2) {
+      response.writeHead(404, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ message: 'Not Found' }))
+      return
+    }
+    response.writeHead(409, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ message: 'packages/tableminus.json does not match sha' }))
+  })
+  const client = new GitHubClient({ token: 'tok', apiUrl: origin })
+
+  // Act
+  const deleted = await client.deleteFile('you/my-apps', 'packages/tableminus.json', {
+    message: 'Unpublish tableminus',
+    sha: 'sha1',
+  })
+  const missing = await client.deleteFile('you/my-apps', 'packages/tableminus.json', {
+    message: 'Unpublish tableminus',
+    sha: 'sha1',
+  })
+  const conflict = await pandaErrorOf(
+    client.deleteFile('you/my-apps', 'packages/tableminus.json', {
+      message: 'Unpublish tableminus',
+      sha: 'stale',
+    }),
+  )
+
+  // Assert
+  expect(deleted).toBe(true)
+  expect(missing).toBe(false)
+  expect(conflict.code).toBe('CONFLICT')
+})
+
+test('completes an upload whose JSON answer trickles back within the idle window, and rejects invalid upload answers as GITHUB_ERROR', async () => {
+  // Arrange
+  let call = 0
+  const origin = await startServer((request, response) => {
+    call++
+    request.resume()
+    request.on('end', () => {
+      if (call === 1) {
+        response.writeHead(201, { 'content-type': 'application/json' })
+        const parts = ['{"id":', '42,"name":', '"tableminus-1.0.0.tar.zst",', '"size":5}']
+        let index = 0
+        const sendPart = (): void => {
+          if (index >= parts.length) {
+            response.end()
+            return
+          }
+          response.write(parts[index++]!)
+          setTimeout(sendPart, 45)
+        }
+        sendPart()
+        return
+      }
+      response.writeHead(201, { 'content-type': 'application/json' })
+      response.end(call === 2 ? 'not-json' : JSON.stringify({ wrong: true }))
+    })
+  })
+  const dir = await tempDir('upload-answer-')
+  const file = path.join(dir, 'archive.tar.zst')
+  await writeFile(file, 'hello')
+  const client = new GitHubClient({ token: 'tok', uploadsUrl: origin, idleTimeoutMs: 120 })
+
+  // Act
+  const uploaded = await client.uploadAsset('you/my-apps', 1, {
+    name: 'tableminus-1.0.0.tar.zst',
+    file,
+    size: 5,
+  })
+  const badJson = await pandaErrorOf(
+    client.uploadAsset('you/my-apps', 1, { name: 'tableminus-1.0.0.tar.zst', file, size: 5 }),
+  )
+  const badShape = await pandaErrorOf(
+    client.uploadAsset('you/my-apps', 1, { name: 'tableminus-1.0.0.tar.zst', file, size: 5 }),
+  )
+
+  // Assert
+  expect(uploaded).toEqual({ id: 42, name: 'tableminus-1.0.0.tar.zst', size: 5 })
+  expect(badJson.code).toBe('GITHUB_ERROR')
+  expect(badJson.message).toBe('GitHub returned an invalid upload answer.')
+  expect(badShape.code).toBe('GITHUB_ERROR')
+  expect(badShape.message).toBe('GitHub returned an invalid upload answer.')
+})
+
+test('preserves the error message on 422 payloads with string or nullable errors entries', async () => {
+  // Arrange
+  const origin = await startServer((_request, response) => {
+    response.writeHead(422, { 'content-type': 'application/json' })
+    response.end(
+      JSON.stringify({
+        message: 'Validation Failed',
+        errors: ['Tag is invalid', { resource: null, field: null, code: 'custom' }],
+      }),
+    )
+  })
+  const client = new GitHubClient({ token: 'tok', apiUrl: origin, idleTimeoutMs: 9_999_999_999 })
+
+  // Act
+  const error = await pandaErrorOf(
+    client.createRelease('you/my-apps', {
+      tag: 'tableminus@1.0.0',
+      name: 'tableminus 1.0.0',
+      body: '',
+    }),
+  )
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(error.message).toBe('GitHub refused to create Release tableminus@1.0.0: Validation Failed')
+})

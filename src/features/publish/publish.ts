@@ -180,8 +180,8 @@ export async function publishPackage(
     packing.finish()
 
     let uploading: ReturnType<Reporter['progress']> | undefined
-    const approvedDroppedApps = new Set(outcome.dropped.apps.map((app) => app.toLowerCase()))
-    const approvedDroppedBins = new Set(outcome.dropped.bins.map((bin) => bin.toLowerCase()))
+    const approvedDroppedApps = new Set(outcome.dropped.apps.map(normalizePlace))
+    const approvedDroppedBins = new Set(outcome.dropped.bins.map(normalizePlace))
     const published = await registry.publishArtifact(
       {
         name,
@@ -210,8 +210,8 @@ export async function publishPackage(
                 sources,
               )
               const newlyDropped = [
-                ...freshDropped.apps.filter((app) => !approvedDroppedApps.has(app.toLowerCase())),
-                ...freshDropped.bins.filter((bin) => !approvedDroppedBins.has(bin.toLowerCase())),
+                ...freshDropped.apps.filter((app) => !approvedDroppedApps.has(normalizePlace(app))),
+                ...freshDropped.bins.filter((bin) => !approvedDroppedBins.has(normalizePlace(bin))),
               ]
               if (newlyDropped.length > 0) {
                 throw new PandaError(
@@ -252,6 +252,11 @@ function currentArtifact(manifest: Manifest | undefined, host: HostArch): Artifa
     // Nothing published yet that runs on this architecture.
     return undefined
   }
+}
+
+/** Normalizes App and Bin names the same way as `samePlace` for Unicode-safe set lookups. */
+function normalizePlace(name: string): string {
+  return name.normalize('NFC').toLowerCase()
 }
 
 /** Names what the Macs this build runs on have and the new Artifact leaves out. */

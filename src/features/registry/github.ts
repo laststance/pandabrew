@@ -17,6 +17,8 @@ const API_VERSION = '2022-11-28'
 const REQUEST_TIMEOUT_MS = 30_000
 /** Transfers of file content give up after this long without any bytes moving. */
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000
+/** Maximum delay Node.js `setTimeout` accepts without overflowing to 1ms. */
+const MAX_IDLE_TIMEOUT_MS = 2_147_483_647
 /** Bounds read-ahead on upload streams so stalls stop progress reporting promptly. */
 const UPLOAD_CHUNK_BYTES = 16 * 1024
 
@@ -133,7 +135,7 @@ export class GitHubClient {
     this.#apiUrl = (options.apiUrl ?? DEFAULT_API_URL).replace(/\/+$/, '')
     this.#uploadsUrl = (options.uploadsUrl ?? DEFAULT_UPLOADS_URL).replace(/\/+$/, '')
     this.#userAgent = options.userAgent ?? 'pandabrew'
-    this.#idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    this.#idleTimeoutMs = clampIdleTimeout(options.idleTimeoutMs)
   }
 
   /**
@@ -431,19 +433,8 @@ export class GitHubClient {
         signal: guard.signal,
       })
       guard.touch()
-      const text = await response.text().catch((error: unknown) => {
-        if (guard.timedOut()) throw guard.error()
-        throw unreachable(error)
-      })
-      let parsedJson: unknown
-      try {
-        parsedJson = JSON.parse(text)
-      } catch (error) {
-        throw new PandaError('GITHUB_ERROR', `GitHub returned an invalid upload answer.`, {
-          cause: error,
-        })
-      }
-      return AssetSchema.parse(parsedJson)
+      const text = await readResponseTextWithIdle(response, guard)
+      return parseUploadedAsset(text)
     } catch (error) {
       if (guard.timedOut()) throw guard.error()
       throw error
@@ -525,30 +516,32 @@ export class GitHubClient {
     assetId: number,
     initialGuard: IdleGuard,
   ): Promise<{ response: Response; guard: IdleGuard } | undefined> {
-    const initial = await this.#send(
-      'GET',
-      `${this.#apiUrl}/repos/${repo}/releases/assets/${assetId}`,
-      {
-        headers: { accept: 'application/octet-stream' },
-        redirect: 'manual',
-        signal: initialGuard.signal,
-        allow: [404],
-      },
-    )
-    if (initial.status === 404) return undefined
+    const assetUrl = `${this.#apiUrl}/repos/${repo}/releases/assets/${assetId}`
+    const initial = await this.#send('GET', assetUrl, {
+      headers: { accept: 'application/octet-stream' },
+      redirect: 'manual',
+      signal: initialGuard.signal,
+      allow: [404],
+    })
+    if (initial.status === 404) {
+      await initial.body?.cancel().catch(() => {})
+      return undefined
+    }
     if (initial.status < 300 || initial.status >= 400) {
       initialGuard.touch()
       return { response: initial, guard: initialGuard }
     }
 
     const location = initial.headers.get('location')
-    await initial.body?.cancel()
+    // Disarm the API-hop guard before cancelling the redirect body so it cannot mask storage errors.
+    initialGuard.dispose()
+    await initial.body?.cancel().catch(() => {})
     if (location === null)
       throw new PandaError('GITHUB_ERROR', 'GitHub sent a redirect without a location.')
-    initialGuard.dispose()
+    const storageUrl = new URL(location, assetUrl).toString()
     const storageGuard = createIdleGuard(this.#idleTimeoutMs, 'download')
     try {
-      const redirected = await fetch(location, {
+      const redirected = await fetch(storageUrl, {
         headers: { 'user-agent': this.#userAgent },
         signal: storageGuard.signal,
       }).catch((error: unknown) => {
@@ -556,6 +549,7 @@ export class GitHubClient {
         throw unreachable(error)
       })
       if (!redirected.ok) {
+        await redirected.body?.cancel().catch(() => {})
         throw new PandaError(
           'GITHUB_ERROR',
           `The download failed with status ${redirected.status}.`,
@@ -696,17 +690,58 @@ function createIdleGuard(timeoutMs: number, operation: 'upload' | 'download'): I
   }
 }
 
+/** Clamps an optional idle timeout into Node.js's safe positive 32-bit timer range. */
+function clampIdleTimeout(timeoutMs: number | undefined): number {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return DEFAULT_IDLE_TIMEOUT_MS
+  }
+  return Math.min(Math.trunc(timeoutMs), MAX_IDLE_TIMEOUT_MS)
+}
+
+/** Reads a response body as UTF-8 while resetting the idle watchdog on each arriving chunk. */
+async function readResponseTextWithIdle(response: Response, guard: IdleGuard): Promise<string> {
+  if (response.body === null) return ''
+  const chunks: Uint8Array[] = []
+  try {
+    for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+      guard.touch()
+      chunks.push(chunk)
+    }
+  } catch (error) {
+    if (guard.timedOut()) throw guard.error()
+    throw unreachable(error)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** Parses and validates the JSON body returned by GitHub's asset upload endpoint. */
+function parseUploadedAsset(text: string): UploadedAsset {
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(text)
+  } catch (error) {
+    throw new PandaError('GITHUB_ERROR', 'GitHub returned an invalid upload answer.', {
+      cause: error,
+    })
+  }
+  const parsed = AssetSchema.safeParse(parsedJson)
+  if (!parsed.success) {
+    throw new PandaError('GITHUB_ERROR', 'GitHub returned an invalid upload answer.', {
+      cause: parsed.error,
+    })
+  }
+  return parsed.data
+}
+
+const GitHubErrorItemSchema = z.object({
+  resource: z.string().nullish(),
+  field: z.string().nullish(),
+  code: z.string().nullish(),
+})
+
 const GitHubErrorBodySchema = z.object({
   message: z.string(),
-  errors: z
-    .array(
-      z.object({
-        resource: z.string().optional(),
-        field: z.string().optional(),
-        code: z.string().optional(),
-      }),
-    )
-    .optional(),
+  errors: z.array(z.union([z.string(), GitHubErrorItemSchema])).optional(),
 })
 
 /** Reads the `message` and structured `errors` GitHub puts into its error answers. */
@@ -716,7 +751,18 @@ async function readErrorBody(
   const text = await response.text().catch(() => '')
   try {
     const parsed = GitHubErrorBodySchema.safeParse(JSON.parse(text))
-    if (parsed.success) return { message: parsed.data.message, errors: parsed.data.errors ?? [] }
+    if (parsed.success) {
+      const structured = (parsed.data.errors ?? [])
+        .filter(
+          (entry): entry is z.infer<typeof GitHubErrorItemSchema> => typeof entry !== 'string',
+        )
+        .map((entry) => ({
+          resource: entry.resource ?? undefined,
+          field: entry.field ?? undefined,
+          code: entry.code ?? undefined,
+        }))
+      return { message: parsed.data.message, errors: structured }
+    }
   } catch {
     // Not JSON: fall through to the raw text.
   }

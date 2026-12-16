@@ -419,3 +419,155 @@ test('reports GITHUB_ERROR with a write-permission hint when unpublishing with a
   expect(error.hint).toBe('The token may lack the "repo" scope, or write access to the Registry.')
   expect(world.manifest('hello')).not.toBe(undefined)
 })
+
+test('reports VERSION_NOT_FOUND before prompting when the targeted Artifact does not exist', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+
+  // Act
+  const error = await pandaErrorOf(world.unpublish('hello@2.0.0', { force: false }))
+
+  // Assert
+  expect(error.code).toBe('VERSION_NOT_FOUND')
+  expect(error.hint).toBe('Published: 1.0.0.')
+  expect(world.manifest('hello')).not.toBe(undefined)
+})
+
+test('cleans up an orphaned git tag without warnings when its Release was already deleted by hand', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+  world.repo.releases.length = 0
+
+  // Act
+  const outcome = await world.unpublish('hello')
+
+  // Assert
+  expect(outcome.warnings).toEqual([])
+  expect(world.manifest('hello')).toBe(undefined)
+  expect([...world.repo.tags]).toEqual([])
+})
+
+test('refuses to delete a Release or tag whose prefix belongs to a different Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Other.app', { version: '1.0.0' })])
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+  const otherArtifact = world.manifest('other')!.artifacts[0]!
+  const helloManifest = world.manifest('hello')!
+  helloManifest.artifacts[0]!.asset.tag = otherArtifact.asset.tag
+  helloManifest.artifacts[0]!.asset.id = otherArtifact.asset.id
+  world.repo.files.set('packages/hello.json', `${JSON.stringify(helloManifest, null, 2)}\n`)
+
+  // Act
+  const outcome = await world.unpublish('hello')
+
+  // Assert
+  expect(outcome.warnings).toEqual([
+    'Tag "other@1.0.0" does not belong to Package "hello"; left untouched.',
+  ])
+  expect(world.repo.releases.map((release) => release.tag)).toContain('other@1.0.0')
+  expect(world.repo.tags.has('other@1.0.0')).toBe(true)
+})
+
+test('reconciles a dropped 502 response after Manifest deletion and still cleans up the Release', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+  world.github.failAfterNext(
+    { method: 'DELETE', path: /\/contents\/packages\/hello\.json$/ },
+    502,
+    'Bad Gateway',
+  )
+
+  // Act
+  const outcome = await world.unpublish('hello')
+
+  // Assert
+  expect(outcome.packageRemoved).toBe(true)
+  expect(outcome.warnings).toEqual([])
+  expect(world.manifest('hello')).toBe(undefined)
+  expect(world.repo.releases).toEqual([])
+  expect([...world.repo.tags]).toEqual([])
+})
+
+test('reports PACKAGE_NOT_FOUND when the Manifest disappears before a whole-Package DELETE lands', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+  world.github.beforeNext({ method: 'DELETE', path: /\/contents\/packages\/hello\.json$/ }, () => {
+    world.repo.files.delete('packages/hello.json')
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.unpublish('hello'))
+
+  // Assert
+  expect(error.code).toBe('PACKAGE_NOT_FOUND')
+})
+
+test('refuses to silently widen a single-Artifact retry into deleting the whole Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  await world.publish([app])
+  // Between planning removal of 1.0.0 and committing PUT, another Mac removes 1.0.0_1 so 1.0.0 is now the last Artifact.
+  world.github.beforeNext({ method: 'PUT', path: /\/contents\/packages\/hello\.json$/ }, () => {
+    const manifest = world.manifest('hello')!
+    manifest.artifacts = manifest.artifacts.filter((entry) => entry.revision === 0)
+    world.repo.files.set('packages/hello.json', `${JSON.stringify(manifest, null, 2)}\n`)
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.unpublish('hello@1.0.0'))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(world.manifest('hello')?.artifacts.map((entry) => entry.revision)).toEqual([0])
+})
+
+test('leaves the git tag alone with a warning when a replacement Release attaches before tag cleanup', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+  world.github.beforeNext({ method: 'DELETE', path: /\/releases\/\d+$/ }, () => {
+    // Re-attach a new Release on the same tag right after the old Release is deleted.
+    world.github.beforeNext({ method: 'GET', path: /\/releases\/tags\/hello@1\.0\.0$/ }, () => {
+      world.repo.releases.push({
+        id: 999,
+        tag: 'hello@1.0.0',
+        name: 'hello 1.0.0',
+        body: '',
+        assets: [],
+      })
+    })
+  })
+
+  // Act
+  const outcome = await world.unpublish('hello')
+
+  // Assert
+  expect(outcome.warnings).toEqual([
+    'A new Release now uses tag "hello@1.0.0"; tag left untouched.',
+  ])
+  expect(world.repo.tags.has('hello@1.0.0')).toBe(true)
+})
+
+test('does not flag a local Receipt from a different Registry as installedLocally or installedAffected', async () => {
+  // Arrange
+  const world = await createWorld()
+  await world.publish([await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })])
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const receipt = (await world.receipts.read('hello'))!
+  await world.receipts.write({ ...receipt, registry: 'someone-else/other-registry' })
+
+  // Act
+  const outcome = await world.unpublish('hello')
+
+  // Assert
+  expect(outcome.installedLocally).toBe(false)
+  expect(outcome.installedAffected).toBe(false)
+})

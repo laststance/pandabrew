@@ -72,6 +72,6 @@ panda unpublish tableminus@1.0.0_1     # remove one exact Revision
 panda unpublish tableminus --dry-run   # preview what would be deleted
 ```
 
-`panda unpublish` updates or deletes the Manifest first, then deletes the matching GitHub Releases and git tags, so `panda install` never sees a broken reference. Removing the sole remaining Artifact of a Package also deletes its Manifest file. Because Release assets cannot be restored once deleted, `panda unpublish` asks before deleting (or needs `--force` in a script).
+`panda unpublish` updates or deletes the Manifest first, then deletes the matching GitHub Releases and git tags, so new `panda install` runs never read a Manifest pointing to a deleted Release. Removing the sole remaining Artifact of a Package also deletes its Manifest file. Because Release assets cannot be restored once deleted, `panda unpublish` asks before deleting (or needs `--force` in a script).
 
 Local installs on your Macs are never touched by `panda unpublish`; run `panda uninstall <package>` to remove an installed App or Bin from this Mac.

@@ -96,7 +96,7 @@ const REGISTRY_TREE = `you/my-apps                         private repository
 
 export default function HomePage() {
   return (
-    <main className="flex flex-1 flex-col">
+    <main className="flex flex-1 flex-col overflow-x-clip">
       <section className="mx-auto grid w-full max-w-6xl grid-cols-1 items-center gap-x-12 gap-y-16 px-6 pt-14 pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:pt-24 lg:pb-28">
         <div>
           <h1 className="text-[clamp(2.5rem,6.2vw,4.5rem)] leading-[1.04] font-black tracking-[-0.02em]">
@@ -121,7 +121,7 @@ export default function HomePage() {
         </div>
 
         <Terminal title="panda" lines={[...SESSION]}>
-          <Mug className="absolute -top-16 -right-3 z-10 size-32 rotate-6 sm:-top-20 sm:-right-8 sm:size-40" />
+          <Mug className="absolute -top-16 -right-3 z-10 size-32 rotate-6 sm:-top-20 sm:-right-4 sm:size-40 xl:-right-8" />
         </Terminal>
       </section>
 

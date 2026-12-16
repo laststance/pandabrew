@@ -719,7 +719,7 @@ test('suggests uninstall only once when multiple unpublished targets affect the 
   const result = await panda(world, [
     'unpublish',
     'hello@1.0.0',
-    'hello',
+    'hello@1.0.0_1',
     '--force',
     '--json',
     '--full-output',
@@ -740,4 +740,35 @@ test('suggests uninstall only once when multiple unpublished targets affect the 
       },
     },
   })
+})
+
+test('simulates cumulative Artifact removals in --dry-run and rejects overlapping targets before mutating', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await panda(world, ['publish', app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  await panda(world, ['publish', app])
+
+  // Act
+  const dryRun = await panda(world, [
+    'unpublish',
+    'hello@1.0.0',
+    'hello@1.0.0_1',
+    '--dry-run',
+    '--json',
+  ])
+  const overlap = await panda(world, ['unpublish', 'hello', 'hello@1.0.0', '--force', '--json'])
+
+  // Assert
+  expect(dryRun.code).toBe(0)
+  expect(dryRun.json()).toMatchObject({
+    packages: [
+      { name: 'hello', status: 'dry-run', packageRemoved: false, remaining: 1 },
+      { name: 'hello', status: 'dry-run', packageRemoved: true, remaining: 0 },
+    ],
+  })
+  expect(overlap.code).toBe(1)
+  expect(overlap.json()).toMatchObject({ code: 'INVALID_INPUT' })
+  expect(world.manifest('hello')?.artifacts).toHaveLength(2)
 })

@@ -688,3 +688,63 @@ test('aborts with CONFLICT if a concurrent Publish adds a Bin that this Publish 
   // Our unreferenced Release was withdrawn cleanly on abort.
   expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
 })
+
+test('cleans up its Release and git tag immediately when GitHub definitively refuses the Manifest write', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.github.failNext({ method: 'PUT', path: /\/contents\/packages\/hello\.json$/ }, 422, 'bad')
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(world.repo.releases).toEqual([])
+  expect([...world.repo.tags]).toEqual([])
+})
+
+test('aborts instead of resurrecting a Package that was unpublished while a Publish was uploading', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  // Concurrent Unpublish deletes packages/hello.json right before our Manifest PUT lands.
+  world.github.beforeNext({ method: 'PUT', path: /\/contents\/packages\/hello\.json$/ }, () => {
+    world.repo.files.delete('packages/hello.json')
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(world.manifest('hello')).toBe(undefined)
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
+})
+
+test('marks only the winning first Publish as newPackage when two Macs race on a new Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  const firstApp = await makeApp(path.join(world.buildDir, 'mac-a'), 'Hello.app', {
+    version: '1.0.0',
+  })
+  const secondApp = await makeApp(path.join(world.buildDir, 'mac-b'), 'Hello.app', {
+    version: '1.1.0',
+  })
+  await writeFile(path.join(secondApp, 'Contents', 'Resources', 'note.txt'), 'second\n')
+  world.github.beforeNext(
+    { method: 'PUT', path: /\/contents\/packages\/hello\.json$/ },
+    async () => {
+      await world.publish([firstApp], { name: 'hello' })
+    },
+  )
+
+  // Act
+  const second = await world.publish([secondApp], { name: 'hello' })
+
+  // Assert
+  expect(second.status).toBe('published')
+  expect(second.newPackage).toBe(false)
+})
