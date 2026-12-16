@@ -46,7 +46,7 @@ Pandabrew looks for a GitHub token in this order:
 3. `GITHUB_TOKEN`
 4. the GitHub CLI (`gh auth token`)
 
-Installing needs read access to the Registry; publishing needs write access. A fine-grained token needs **Contents: read and write** for the repository.
+Installing needs read access to the Registry; publishing and unpublishing need write access. A fine-grained token needs **Contents: read and write** for the repository.
 
 A Registry is meant to be private. A public repository works too, and then anyone can download its Artifacts; `panda registry set` and `panda doctor` point that out.
 

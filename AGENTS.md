@@ -16,7 +16,7 @@ Pandabrew is a macOS CLI (`panda`) that installs a user's own builds from a priv
 ## Layout
 
 - `src/bin.ts`, `src/cli.ts`, `src/commands/`: the command line. Only these import `incur` (ADR 0002).
-- `src/features/<feature>/`: `registry` (GitHub client, Manifest, token), `artifact` (archive, digest, Mach-O, Info.plist), `install` (install, upgrade, uninstall, Receipts, macOS side effects), `publish`. Features must run on Node.js and on Bun.
+- `src/features/<feature>/`: `registry` (GitHub client, Manifest, token), `artifact` (archive, digest, Mach-O, Info.plist), `install` (install, upgrade, uninstall, Receipts, macOS side effects), `publish` (publish, unpublish). Features must run on Node.js and on Bun.
 - `src/core/`: shared by every feature: errors, paths, settings, reporting, prompting.
 - `tests/`: use-case tests against a fake GitHub (`tests/support/fake-github.ts`) with real files in temporary folders, and end-to-end tests that spawn the CLI. Unit tests sit beside their module (`*.test.ts`).
 - `website/`: Next.js, Fumadocs, Tailwind, shadcn/ui. Docs are `website/content/docs/*.mdx`. `website/public/install.sh` is the install script and is attached to every release.
@@ -33,7 +33,7 @@ Pandabrew is a macOS CLI (`panda`) that installs a user's own builds from a priv
 - Use the words of `GLOSSARY.md`. No Formula, Cask, Tap or Bottle.
 - Examples a user can see (README, docs, site, `--help`, error hints) name made-up Packages: `tableminus` first, then `notes-pro-max-ultra`, `myfinalcut` and `notez`. Never name an app from the owner's own Registry there.
 - Pandabrew never builds a Package and never clones a Registry (ADR 0003).
-- The Manifest is written last in a Publish; `install` must never see a half-published Artifact.
+- The Manifest is written last in a Publish and updated or deleted first in `panda unpublish`; `install` must never see a half-published Artifact or a deleted Release.
 - Nothing Pandabrew did not install is replaced without the user's yes or `--force`, and what is replaced goes to the Trash, not away.
 - A path in the Bin folder is Pandabrew's only while it still is the link Pandabrew made (`isOwnLink`); a Receipt that names it is not enough.
 - An App that is being replaced waits in `~/.pandabrew/replaced`, never in the work folder: no cleanup may be able to delete it.
