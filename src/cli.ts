@@ -6,6 +6,7 @@ import { registerPackageCommands } from './commands/packages.ts'
 import { registerPublishCommand } from './commands/publish.ts'
 import { registerRegistryCommands } from './commands/registry.ts'
 import type { PandaCli } from './commands/runtime.ts'
+import { registerUnpublishCommand } from './commands/unpublish.ts'
 import { VERSION } from './core/version.ts'
 
 /**
@@ -46,6 +47,7 @@ export function createCli(): PandaCli {
 
   registerRegistryCommands(cli)
   registerPublishCommand(cli)
+  registerUnpublishCommand(cli)
   registerPackageCommands(cli)
   registerInspectCommands(cli)
   registerDoctorCommand(cli)

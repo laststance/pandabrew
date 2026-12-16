@@ -24,7 +24,7 @@ export function Terminal({
   children?: ReactNode
 }) {
   return (
-    <div className="relative">
+    <div className="relative min-w-0">
       {children}
       <figure className="overflow-hidden rounded-2xl bg-terminal text-terminal-foreground shadow-[0_18px_40px_-24px_rgb(0_0_0/0.55)]">
         <figcaption className="flex items-center gap-2 px-4 py-3 text-xs text-terminal-muted">

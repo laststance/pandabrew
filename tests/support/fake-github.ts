@@ -59,7 +59,7 @@ export type FakeGitHub = {
    * Runs an effect just before the next matching request is handled: what another client
    * that changes the repository in between looks like.
    */
-  beforeNext(match: { method: string; path: RegExp }, effect: () => void): void
+  beforeNext(match: { method: string; path: RegExp }, effect: () => void | Promise<void>): void
   /** Makes the next request that matches answer with an error status instead of being handled. */
   failNext(
     match: { method: string; path: RegExp },
@@ -67,6 +67,11 @@ export type FakeGitHub = {
     message?: string,
     headers?: Record<string, string>,
   ): void
+  /**
+   * Handles the next matching request (applying its mutation), then returns an error status
+   * instead of the real answer: simulates a dropped response after GitHub applied a write.
+   */
+  failAfterNext(match: { method: string; path: RegExp }, status: number, message?: string): void
 }
 
 const TOKEN = 'test-token'
@@ -84,7 +89,7 @@ const LOGIN = 'panda-tester'
 export async function startFakeGitHub(): Promise<FakeGitHub> {
   const repos = new Map<string, FakeRepo>()
   const requests: FakeRequest[] = []
-  const effects: { method: string; path: RegExp; run: () => void }[] = []
+  const effects: { method: string; path: RegExp; run: () => void | Promise<void> }[] = []
   const failures: {
     method: string
     path: RegExp
@@ -92,6 +97,7 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
     message: string
     headers: Record<string, string>
   }[] = []
+  const afterFailures: { method: string; path: RegExp; status: number; message: string }[] = []
   let nextId = 1000
 
   const server = http.createServer((request, response) => {
@@ -146,7 +152,7 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
     const effect = effects.findIndex(
       (entry) => entry.method === method && entry.path.test(pathname),
     )
-    if (effect !== -1) effects.splice(effect, 1)[0]?.run()
+    if (effect !== -1) await effects.splice(effect, 1)[0]?.run()
 
     const failure = failures.findIndex(
       (entry) => entry.method === method && entry.path.test(pathname),
@@ -161,24 +167,50 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
       return
     }
 
+    const afterIndex = afterFailures.findIndex(
+      (entry) => entry.method === method && entry.path.test(pathname),
+    )
+    const afterFailure = afterIndex === -1 ? undefined : afterFailures.splice(afterIndex, 1)[0]
+    // When simulating a lost response after a write, swallow the handler's reply and answer with the injected error instead.
+    const sink: ServerResponse =
+      afterFailure === undefined
+        ? response
+        : ({
+            writeHead: () => sink,
+            end: () => sink,
+          } as unknown as ServerResponse)
+
     if (method === 'GET' && pathname === '/user') return json(response, 200, { login: LOGIN })
-    if (createRepo(response, method, pathname, body)) return
+    if (createRepo(sink, method, pathname, body)) {
+      if (afterFailure !== undefined)
+        json(response, afterFailure.status, { message: afterFailure.message })
+      return
+    }
 
     const match = /^(\/uploads)?\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(pathname)
     const repo = repos.get((match?.[2] ?? '').toLowerCase())
     if (!match || !repo) return json(response, 404, { message: 'Not Found' })
-    const call: Call = { request, response, method, url, body, repo, rest: match[3] ?? '' }
+    const call: Call = { request, response: sink, method, url, body, repo, rest: match[3] ?? '' }
 
     // The upload host knows one route.
     if (match[1] !== undefined) {
-      if (!uploadAsset(call)) json(response, 404, { message: 'Not Found' })
+      if (!uploadAsset(call)) {
+        json(response, 404, { message: 'Not Found' })
+        return
+      }
+      if (afterFailure !== undefined)
+        json(response, afterFailure.status, { message: afterFailure.message })
       return
     }
     if (method === 'GET' && call.rest === '') return json(response, 200, repoJson(repo))
     if (method !== 'GET' && !repo.push) {
       return json(response, 403, { message: 'Resource not accessible by personal access token' })
     }
-    if (serveFiles(call) || serveReleases(call) || serveAssetDownload(call)) return
+    if (serveFiles(call) || serveReleases(call) || serveAssetDownload(call)) {
+      if (afterFailure !== undefined)
+        json(response, afterFailure.status, { message: afterFailure.message })
+      return
+    }
     return json(response, 404, { message: 'Not Found' })
   }
 
@@ -272,6 +304,22 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
       )
       return true
     }
+    if (method === 'DELETE') {
+      const input = JSON.parse(body.toString('utf8')) as { message: string; sha?: string }
+      const existing = repo.files.get(filePath)
+      if (existing === undefined) {
+        json(response, 404, { message: 'Not Found' })
+        return true
+      }
+      if (input.sha === undefined || input.sha !== sha1(existing)) {
+        json(response, 409, { message: `${filePath} does not match ${input.sha ?? ''}` })
+        return true
+      }
+      repo.files.delete(filePath)
+      repo.commits.push(input.message)
+      json(response, 200, { content: null })
+      return true
+    }
     if (method !== 'PUT') return false
 
     const input = JSON.parse(body.toString('utf8')) as {
@@ -305,8 +353,12 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
         name: string
         body: string
       }
-      if (repo.tags.has(input.tag_name)) {
-        json(response, 422, { message: 'Validation Failed: tag_name already_exists' })
+      // GitHub rejects a duplicate Release on the same tag, but allows attaching a Release to a bare git tag.
+      if (repo.releases.some((candidate) => candidate.tag === input.tag_name)) {
+        json(response, 422, {
+          message: 'Validation Failed',
+          errors: [{ resource: 'Release', code: 'already_exists', field: 'tag_name' }],
+        })
         return true
       }
       const release: FakeRelease = {
@@ -333,6 +385,13 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
     if (method === 'DELETE' && byId) {
       repo.releases = repo.releases.filter((candidate) => candidate.id !== Number(byId[1]))
       response.writeHead(204).end()
+      return true
+    }
+    const singleTagRef = /^\/git\/ref\/tags\/(.+)$/.exec(rest)
+    if (method === 'GET' && singleTagRef) {
+      const tag = decodeURIComponent(singleTagRef[1] ?? '')
+      if (repo.tags.has(tag)) json(response, 200, { ref: `refs/tags/${tag}` })
+      else json(response, 404, { message: 'Not Found' })
       return true
     }
     const tagRef = /^\/git\/refs\/tags\/(.+)$/.exec(rest)
@@ -411,6 +470,9 @@ export async function startFakeGitHub(): Promise<FakeGitHub> {
     },
     failNext(match, status, message = 'Injected failure', headers = {}) {
       failures.push({ ...match, status, message, headers })
+    },
+    failAfterNext(match, status, message = 'Bad Gateway') {
+      afterFailures.push({ ...match, status, message })
     },
   }
 }

@@ -43,9 +43,7 @@ export function registerRegistryCommands(cli: PandaCli): void {
   registry.command('set', {
     description: 'Register an existing GitHub repository as the Registry of this Mac',
     args: z.object({ repo: z.string().describe('GitHub repository, as owner/repo') }),
-    examples: [
-      { args: { repo: 'laststance/pandabrew-registry' }, description: 'Use a private repository' },
-    ],
+    examples: [{ args: { repo: 'you/my-apps' }, description: 'Use a private repository' }],
     run: (c) =>
       runCommand(c, async (runtime) => {
         const { owner, name } = parseRepoName(c.args.repo)
@@ -80,7 +78,7 @@ export function registerRegistryCommands(cli: PandaCli): void {
   registry.command('init', {
     description: 'Create a private GitHub repository and register it as the Registry of this Mac',
     args: z.object({ repo: z.string().describe('GitHub repository to create, as owner/repo') }),
-    examples: [{ args: { repo: 'laststance/pandabrew-registry' } }],
+    examples: [{ args: { repo: 'you/my-apps' } }],
     run: (c) =>
       runCommand(c, async (runtime) => {
         const { owner, name } = parseRepoName(c.args.repo)

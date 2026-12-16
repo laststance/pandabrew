@@ -283,13 +283,7 @@ export function selectArtifact(
       (request.revision === undefined || artifact.revision === request.revision),
   )
   if (matching.length === 0) {
-    const wanted = formatVersion(request.version ?? '', request.revision ?? 0)
-    const published = manifest.artifacts.map((artifact) =>
-      formatVersion(artifact.version, artifact.revision),
-    )
-    throw new PandaError('VERSION_NOT_FOUND', `${manifest.name} has no Artifact ${wanted}.`, {
-      hint: `Published: ${published.slice(-8).join(', ')}.`,
-    })
+    throw artifactNotFound(manifest, request.version ?? '', request.revision ?? 0)
   }
 
   const runnable = matching.filter((artifact) => isCompatible(artifact.arch, host))
@@ -321,6 +315,13 @@ export function nextRevision(manifest: Manifest | undefined, version: string): n
   return revisions.length === 0 ? 0 : Math.max(...revisions) + 1
 }
 
+/** Collects any top-level Manifest fields that this version of Pandabrew does not write itself. */
+function unknownManifestFields(manifest: Manifest | undefined): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(manifest ?? {}).filter(([key]) => !KNOWN_MANIFEST_KEYS.has(key)),
+  )
+}
+
 /**
  * Adds a new Artifact to a Package's Manifest, creating the Manifest for a new Package.
  *
@@ -337,17 +338,50 @@ export function appendArtifact(
   artifact: Artifact,
 ): Manifest {
   const text = description ?? manifest?.description
-  // Fields this version does not know are carried over as they are.
-  const unknown = Object.fromEntries(
-    Object.entries(manifest ?? {}).filter(([key]) => !KNOWN_MANIFEST_KEYS.has(key)),
-  )
   return {
     schemaVersion: 1,
     name: manifest?.name ?? name,
     // Keep the key out of the file when there is no description.
     ...(text === undefined || text === '' ? {} : { description: text }),
     artifacts: [...(manifest?.artifacts ?? []), artifact],
-    ...unknown,
+    ...unknownManifestFields(manifest),
+  }
+}
+
+/**
+ * Removes one exact Artifact from a Package's Manifest, preserving unknown top-level fields.
+ *
+ * Used by `panda unpublish` when removing a single Artifact instead of an entire Package.
+ * Returns `remaining: undefined` when removing the sole Artifact, because a Manifest must
+ * always contain at least one Artifact.
+ *
+ * @param manifest - The current Manifest.
+ * @param target - Exact Version and Revision to remove.
+ * @returns The matched Artifact and the updated Manifest, or `undefined` when none remain.
+ * @throws PandaError `VERSION_NOT_FOUND` when no Artifact matches `target`.
+ */
+export function removeArtifact(
+  manifest: Manifest,
+  target: { version: string; revision: number },
+): { removed: Artifact; remaining: Manifest | undefined } {
+  const index = manifest.artifacts.findIndex(
+    (artifact) => artifact.version === target.version && artifact.revision === target.revision,
+  )
+  if (index === -1) throw artifactNotFound(manifest, target.version, target.revision)
+  const removed = manifest.artifacts[index]!
+  const remainingArtifacts = manifest.artifacts.filter((_artifact, current) => current !== index)
+  if (remainingArtifacts.length === 0) return { removed, remaining: undefined }
+  return {
+    removed,
+    remaining: {
+      schemaVersion: 1,
+      name: manifest.name,
+      ...(manifest.description === undefined || manifest.description === ''
+        ? {}
+        : { description: manifest.description }),
+      artifacts: remainingArtifacts,
+      ...unknownManifestFields(manifest),
+    },
   }
 }
 
@@ -381,6 +415,17 @@ export function parseManifest(text: string, name: string): Manifest {
     )
   }
   return parsed.data
+}
+
+/** Builds the error when a Manifest does not hold the requested Version/Revision. */
+function artifactNotFound(manifest: Manifest, version: string, revision: number): PandaError {
+  const wanted = formatVersion(version, revision)
+  const published = manifest.artifacts.map((artifact) =>
+    formatVersion(artifact.version, artifact.revision),
+  )
+  return new PandaError('VERSION_NOT_FOUND', `${manifest.name} has no Artifact ${wanted}.`, {
+    hint: `Published: ${published.slice(-8).join(', ')}.`,
+  })
 }
 
 /**

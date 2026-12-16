@@ -15,7 +15,6 @@ import {
   artifactRef,
   assertPackageName,
   assertVersion,
-  assetName,
   derivePackageName,
   formatVersion,
   nextRevision,
@@ -180,10 +179,9 @@ export async function publishPackage(
     )
     packing.finish()
 
-    const uploading = reporter.progress(
-      `Uploaded ${assetName(name, version, revision, sources.arch)}`,
-      archive.size,
-    )
+    let uploading: ReturnType<Reporter['progress']> | undefined
+    const approvedDroppedApps = new Set(outcome.dropped.apps.map(normalizePlace))
+    const approvedDroppedBins = new Set(outcome.dropped.bins.map(normalizePlace))
     const published = await registry.publishArtifact(
       {
         name,
@@ -195,10 +193,38 @@ export async function publishPackage(
         bins: outcome.bins,
         archive: { file, ...archive },
         now: context.now(),
+        expectedExisting: manifest !== undefined,
       },
-      (sent) => uploading.update(sent),
+      {
+        onAttempt(_actualRevision, assetFileName) {
+          uploading = reporter.progress(`Uploaded ${assetFileName}`, archive.size)
+        },
+        onUpload(sent) {
+          uploading?.update(sent)
+        },
+        // Refuse to silently drop Apps or Bins introduced by a concurrent Publish after consent ran.
+        validateManifest: options.force
+          ? undefined
+          : (freshManifest) => {
+              const freshDropped = findDropped(
+                hosts.map((host) => currentArtifact(freshManifest, host)),
+                sources,
+              )
+              const newlyDropped = [
+                ...freshDropped.apps.filter((app) => !approvedDroppedApps.has(normalizePlace(app))),
+                ...freshDropped.bins.filter((bin) => !approvedDroppedBins.has(normalizePlace(bin))),
+              ]
+              if (newlyDropped.length > 0) {
+                throw new PandaError(
+                  'CONFLICT',
+                  `Another Publish of ${name} added ${newlyDropped.join(', ')} while this one was uploading.`,
+                  { hint: 'Run the command again.' },
+                )
+              }
+            },
+      },
     )
-    uploading.finish()
+    uploading?.finish()
 
     const recorded = await recordIfInPlace(context, name, published.artifact, sources)
     const final = formatVersion(published.artifact.version, published.artifact.revision)
@@ -207,6 +233,7 @@ export async function publishPackage(
     )
     return {
       ...outcome,
+      newPackage: published.created,
       ...artifactRef(published.artifact.version, published.artifact.revision),
       status: 'published',
       bytes: archive.size,
@@ -226,6 +253,11 @@ function currentArtifact(manifest: Manifest | undefined, host: HostArch): Artifa
     // Nothing published yet that runs on this architecture.
     return undefined
   }
+}
+
+/** Normalizes App and Bin names the same way as `samePlace` for Unicode-safe set lookups. */
+function normalizePlace(name: string): string {
+  return name.normalize('NFC').toLowerCase()
 }
 
 /** Names what the Macs this build runs on have and the new Artifact leaves out. */

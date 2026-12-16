@@ -401,14 +401,14 @@ test('withdraws its Release when the Manifest keeps changing, and says to run ag
   expect(world.manifest('hello')).toBe(undefined)
 })
 
-test('leaves the Release of a Publish that finished meanwhile alone instead of taking it for a leftover', async () => {
+test('leaves the Release of a Publish that finished meanwhile alone and retries on the next Revision', async () => {
   // Arrange
   const world = await createWorld()
   const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
   const other = await createWorld()
   await other.publish([await makeApp(other.buildDir, 'Hello.app', { version: '1.0.0' })])
-  // Another Mac publishes hello 1.0.0 right after this one has read the Manifest.
-  world.github.beforeNext({ method: 'GET', path: /\/releases\/tags\/hello@1\.0\.0$/ }, () => {
+  // Another Mac finishes publishing hello 1.0.0 right before this Mac creates its Release.
+  world.github.beforeNext({ method: 'POST', path: /\/releases$/ }, () => {
     world.repo.files.set('packages/hello.json', other.repo.files.get('packages/hello.json') ?? '')
     world.repo.releases.push({
       id: 901,
@@ -420,12 +420,16 @@ test('leaves the Release of a Publish that finished meanwhile alone instead of t
   })
 
   // Act
-  const error = await pandaErrorOf(world.publish([app]))
+  const outcome = await world.publish([app])
 
   // Assert
-  expect(error.code).toBe('CONFLICT')
-  expect(error.hint).toBe('Run the command again.')
-  expect(world.repo.releases.map((release) => release.id)).toEqual([901])
+  expect(outcome).toMatchObject({ status: 'published', version: '1.0.0', revision: 1 })
+  expect(world.repo.releases.map((release) => release.id)).toContain(901)
+  expect(world.repo.releases.map((release) => release.tag)).toEqual([
+    'hello@1.0.0',
+    'hello@1.0.0_1',
+  ])
+  expect(world.manifest('hello')?.artifacts.map((entry) => entry.revision)).toEqual([0, 1])
 })
 
 test("says that GitHub's rate limit is used up instead of blaming the token", async () => {
@@ -585,4 +589,223 @@ test('does not ask an Intel Publish about an App that only Apple silicon Macs ev
   // Assert
   expect(outcome.status).toBe('published')
   expect(outcome.dropped).toEqual({ apps: [], bins: [] })
+})
+
+test('lets two concurrent Publishes of the same Version succeed with distinct Revisions without deleting each other', async () => {
+  // Arrange
+  const world = await createWorld()
+  const appA = await makeApp(path.join(world.buildDir, 'mac-a'), 'Hello.app', {
+    version: '1.0.0',
+    content: machOHeader(['arm64']),
+  })
+  const appB = await makeApp(path.join(world.buildDir, 'mac-b'), 'Hello.app', {
+    version: '1.0.0',
+    content: machOHeader(['x64']),
+  })
+
+  // Act
+  const [first, second] = await Promise.all([world.publish([appA]), world.publish([appB])])
+
+  // Assert
+  expect(first.status).toBe('published')
+  expect(second.status).toBe('published')
+  expect([first.revision, second.revision].toSorted((a, b) => a - b)).toEqual([0, 1])
+  expect(world.repo.releases.map((release) => release.tag).sort()).toEqual([
+    'hello@1.0.0',
+    'hello@1.0.0_1',
+  ])
+  expect(world.repo.releases.every((release) => release.assets.length === 1)).toBe(true)
+  expect(world.manifest('hello')?.artifacts).toHaveLength(2)
+})
+
+test('does not delete an in-flight peer Release when another Mac is still uploading the same Revision', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  // Peer Mac has created Release 950 (zero assets so far, not yet in Manifest) and is actively uploading.
+  world.repo.releases.push({
+    id: 950,
+    tag: 'hello@1.0.0',
+    name: 'hello 1.0.0',
+    body: '',
+    assets: [],
+  })
+  world.repo.tags.add('hello@1.0.0')
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome).toMatchObject({ status: 'published', version: '1.0.0', revision: 1 })
+  expect(world.repo.releases.map((release) => release.id)).toContain(950)
+  expect(world.repo.releases.map((release) => release.tag)).toEqual([
+    'hello@1.0.0',
+    'hello@1.0.0_1',
+  ])
+})
+
+test('reconciles a dropped response after GitHub already committed the Manifest and keeps the Release live', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.github.failAfterNext(
+    { method: 'PUT', path: /\/contents\/packages\/hello\.json$/ },
+    502,
+    'Bad Gateway',
+  )
+
+  // Act
+  const outcome = await world.publish([app])
+
+  // Assert
+  expect(outcome).toMatchObject({ status: 'published', version: '1.0.0', revision: 0 })
+  expect(world.manifest('hello')?.artifacts).toHaveLength(1)
+  expect(world.repo.releases).toHaveLength(1)
+})
+
+test('aborts with CONFLICT if a concurrent Publish adds a Bin that this Publish would silently drop', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  const bin = await makeBin(world.buildDir, 'hello-cli')
+  await world.publish([app], { name: 'hello' })
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'app-only rebuild\n')
+  // Prepare a concurrent Manifest that adds hello-cli while this app-only Publish is uploading.
+  const peer = await createWorld()
+  await peer.publish([app, bin], { name: 'hello', version: '1.1.0' })
+  world.github.beforeNext({ method: 'PUT', path: /\/contents\/packages\/hello\.json$/ }, () => {
+    world.repo.files.set('packages/hello.json', peer.repo.files.get('packages/hello.json')!)
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app], { name: 'hello', version: '1.0.0' }))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(error.message).toBe(
+    'Another Publish of hello added hello-cli while this one was uploading.',
+  )
+  // Our unreferenced Release was withdrawn cleanly on abort.
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
+})
+
+test('cleans up its Release and git tag immediately when GitHub definitively refuses the Manifest write', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.github.failNext({ method: 'PUT', path: /\/contents\/packages\/hello\.json$/ }, 422, 'bad')
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(world.repo.releases).toEqual([])
+  expect([...world.repo.tags]).toEqual([])
+})
+
+test('aborts instead of resurrecting a Package that was unpublished while a Publish was uploading', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  // Concurrent Unpublish deletes packages/hello.json right before our Manifest PUT lands.
+  world.github.beforeNext({ method: 'PUT', path: /\/contents\/packages\/hello\.json$/ }, () => {
+    world.repo.files.delete('packages/hello.json')
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(world.manifest('hello')).toBe(undefined)
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
+})
+
+test('marks only the winning first Publish as newPackage when two Macs race on a new Package', async () => {
+  // Arrange
+  const world = await createWorld()
+  const firstApp = await makeApp(path.join(world.buildDir, 'mac-a'), 'Hello.app', {
+    version: '1.0.0',
+  })
+  const secondApp = await makeApp(path.join(world.buildDir, 'mac-b'), 'Hello.app', {
+    version: '1.1.0',
+  })
+  await writeFile(path.join(secondApp, 'Contents', 'Resources', 'note.txt'), 'second\n')
+  world.github.beforeNext(
+    { method: 'PUT', path: /\/contents\/packages\/hello\.json$/ },
+    async () => {
+      await world.publish([firstApp], { name: 'hello' })
+    },
+  )
+
+  // Act
+  const second = await world.publish([secondApp], { name: 'hello' })
+
+  // Assert
+  expect(second.status).toBe('published')
+  expect(second.newPackage).toBe(false)
+})
+
+test('preserves a pre-existing bare git tag when upload fails and rolls back its Release', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  world.repo.tags.add('hello@1.0.0')
+  world.github.failNext({ method: 'POST', path: /\/releases\/\d+\/assets$/ }, 500, 'upload failed')
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('GITHUB_ERROR')
+  expect(world.repo.releases).toEqual([])
+  expect(world.repo.tags.has('hello@1.0.0')).toBe(true)
+})
+
+test('names the occupied Release tags and recovery hint when five abandoned Releases block a Version', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  for (let revision = 0; revision < 5; revision++) {
+    const tag = revision === 0 ? 'hello@1.0.0' : `hello@1.0.0_${revision}`
+    const title = revision === 0 ? 'hello 1.0.0' : `hello 1.0.0_${revision}`
+    world.repo.releases.push({ id: 900 + revision, tag, name: title, body: '', assets: [] })
+    world.repo.tags.add(tag)
+  }
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app]))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(error.message).toContain(
+    'hello@1.0.0, hello@1.0.0_1, hello@1.0.0_2, hello@1.0.0_3, hello@1.0.0_4',
+  )
+  expect(error.hint).toContain('delete abandoned Releases on GitHub')
+})
+
+test('refuses to resurrect an existing Package that was unpublished before Release claim even with --force', async () => {
+  // Arrange
+  const world = await createWorld()
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await world.publish([app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  // Delete packages/hello.json right before publishArtifact reads it (after publishPackage saw it).
+  world.github.beforeNext({ method: 'GET', path: /\/contents\/packages\/hello\.json$/ }, () => {
+    // First GET is publishPackage's initial read; remove before the second GET inside publishArtifact.
+    world.github.beforeNext({ method: 'GET', path: /\/contents\/packages\/hello\.json$/ }, () => {
+      world.repo.files.delete('packages/hello.json')
+    })
+  })
+
+  // Act
+  const error = await pandaErrorOf(world.publish([app], { force: true }))
+
+  // Assert
+  expect(error.code).toBe('CONFLICT')
+  expect(world.manifest('hello')).toBe(undefined)
+  expect(world.repo.releases.map((release) => release.tag)).toEqual(['hello@1.0.0'])
 })

@@ -19,8 +19,8 @@ const URL_FORM = new RegExp(
  *
  * @example
  * ```ts
- * parseRepoName('https://github.com/laststance/pandabrew-registry.git')
- * // { owner: 'laststance', name: 'pandabrew-registry' }
+ * parseRepoName('https://github.com/you/my-apps.git')
+ * // { owner: 'you', name: 'my-apps' }
  * ```
  */
 export function parseRepoName(input: string): { owner: string; name: string } {
@@ -29,7 +29,7 @@ export function parseRepoName(input: string): { owner: string; name: string } {
   const name = match?.[2]
   if (owner === undefined || name === undefined) {
     throw new PandaError('INVALID_INPUT', `"${input}" is not a GitHub repository.`, {
-      hint: 'Write it as owner/repo, for example "laststance/pandabrew-registry".',
+      hint: 'Write it as owner/repo, for example "you/my-apps".',
     })
   }
   return { owner, name }

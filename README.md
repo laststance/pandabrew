@@ -67,15 +67,16 @@ panda upgrade                          # later, to get newer builds
 
 ## Commands
 
-| Command                                       | What it does                                          |
-| --------------------------------------------- | ----------------------------------------------------- |
-| `panda registry set\|init\|show`              | Choose the repository that is your Registry           |
-| `panda publish <path...>`                     | Publish Apps and Bins as a new Artifact               |
-| `panda install <package[@version]>...`        | Install Packages                                      |
-| `panda upgrade [package...]`                  | Move installed Packages to the build published last   |
-| `panda uninstall <package>...`                | Remove Packages; Apps go to the Trash                 |
-| `panda list` · `search` · `info` · `outdated` | Look at what is installed and what the Registry has   |
-| `panda doctor`                                | Check the token, the Registry and the install folders |
+| Command                                       | What it does                                            |
+| --------------------------------------------- | ------------------------------------------------------- |
+| `panda registry set\|init\|show`              | Choose the repository that is your Registry             |
+| `panda publish <path...>`                     | Publish Apps and Bins as a new Artifact                 |
+| `panda unpublish <package[@artifact]>...`     | Remove Packages or specific Artifacts from the Registry |
+| `panda install <package[@version]>...`        | Install Packages                                        |
+| `panda upgrade [package...]`                  | Move installed Packages to the build published last     |
+| `panda uninstall <package>...`                | Remove Packages; Apps go to the Trash                   |
+| `panda list` · `search` · `info` · `outdated` | Look at what is installed and what the Registry has     |
+| `panda doctor`                                | Check the token, the Registry and the install folders   |
 
 The [docs](https://pandabrew.laststance.io/docs) cover each of them.
 
