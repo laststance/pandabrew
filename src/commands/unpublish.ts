@@ -49,11 +49,10 @@ export function registerUnpublishCommand(cli: PandaCli): void {
       },
       {
         args: { packages: ['tableminus@1.0.0_1'] },
-        options: { dryRun: true },
-        description: 'Preview removing one exact Revision without changing the Registry',
+        description: 'Remove one exact Revision',
       },
     ],
-    hint: 'To remove an older Revision, copy its name from `panda info <package>` (for example `tableminus@1.0.0_1`). Local installs stay until `panda uninstall`.',
+    hint: 'Preview first with --dry-run. To remove an older Revision, copy its name from `panda info <package>` (for example `tableminus@1.0.0_1`). Local installs stay until `panda uninstall`.',
     run: (c) =>
       runCommand(c, async (runtime) => {
         // Syntax-validate every target before touching the Registry.
