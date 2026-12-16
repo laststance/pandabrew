@@ -134,11 +134,14 @@ function hostArch(): HostArch {
  */
 export async function connectGitHub(runtime: Runtime): Promise<GitHubClient> {
   const { token } = await findToken(runtime.env)
+  const rawTimeout = Number(runtime.env.PANDABREW_IDLE_TIMEOUT_MS)
+  const idleTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : undefined
   return new GitHubClient({
     token,
     apiUrl: runtime.env.PANDABREW_GITHUB_API_URL,
     uploadsUrl: runtime.env.PANDABREW_GITHUB_UPLOADS_URL,
     userAgent: `pandabrew/${VERSION}`,
+    idleTimeoutMs,
   })
 }
 

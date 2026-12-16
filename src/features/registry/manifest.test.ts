@@ -10,6 +10,7 @@ import {
   parseManifest,
   parsePackageSpec,
   releaseTag,
+  removeArtifact,
   selectArtifact,
   serializeManifest,
 } from './manifest.ts'
@@ -470,4 +471,73 @@ test('keeps a field inside asset that this version does not know through a Publi
 
   // Assert
   expect(written.artifacts[0]?.asset.mirror).toBe('https://example.com/rnote.tar.zst')
+})
+
+test('removes only the exact Version and Revision from a Manifest', () => {
+  // Arrange
+  const first = artifact({ version: '1.0.0', revision: 0 })
+  const second = artifact({ version: '1.0.0', revision: 1 })
+  const packageManifest = manifest([first, second])
+
+  // Act
+  const result = removeArtifact(packageManifest, { version: '1.0.0', revision: 0 })
+
+  // Assert
+  expect(result.removed).toEqual(first)
+  expect(result.remaining?.artifacts).toEqual([second])
+})
+
+test('returns undefined as the remaining Manifest when the sole Artifact is removed', () => {
+  // Arrange
+  const only = artifact({ version: '1.0.0', revision: 0 })
+  const packageManifest = manifest([only])
+
+  // Act
+  const result = removeArtifact(packageManifest, { version: '1.0.0', revision: 0 })
+
+  // Assert
+  expect(result.removed).toEqual(only)
+  expect(result.remaining).toBe(undefined)
+})
+
+test('keeps unknown top-level Manifest fields when removing one Artifact', () => {
+  // Arrange
+  const text = JSON.stringify({
+    schemaVersion: 1,
+    name: 'rnote',
+    description: 'Local notes',
+    homepage: 'https://example.com/rnote',
+    artifacts: [artifact({ revision: 0 }), artifact({ revision: 1 })],
+  })
+
+  // Act
+  const { remaining } = removeArtifact(parseManifest(text, 'rnote'), {
+    version: '1.0.0',
+    revision: 0,
+  })
+  const written = JSON.parse(serializeManifest(remaining!)) as {
+    description: string
+    homepage: string
+    artifacts: { revision: number }[]
+  }
+
+  // Assert
+  expect(written.description).toBe('Local notes')
+  expect(written.homepage).toBe('https://example.com/rnote')
+  expect(written.artifacts.map((entry) => entry.revision)).toEqual([1])
+})
+
+test('lists published Artifacts in the hint when removing a Revision that does not exist', () => {
+  // Arrange
+  const packageManifest = manifest([artifact({ version: '1.0.0', revision: 1 })])
+
+  // Act
+  const error = pandaErrorOf(() =>
+    removeArtifact(packageManifest, { version: '1.0.0', revision: 0 }),
+  )
+
+  // Assert
+  expect(error.code).toBe('VERSION_NOT_FOUND')
+  expect(error.message).toBe('rnote has no Artifact 1.0.0.')
+  expect(error.hint).toBe('Published: 1.0.0_1.')
 })

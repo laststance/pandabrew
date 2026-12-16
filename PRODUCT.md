@@ -41,7 +41,7 @@ Coding agents use the same CLI through `--json`, skills and MCP.
 
 ## Capabilities and Constraints
 
-- Commands: `registry set|init|show`, `publish`, `install`, `upgrade`, `uninstall`, `list`, `search`, `info`,
+- Commands: `registry set|init|show`, `publish`, `unpublish`, `install`, `upgrade`, `uninstall`, `list`, `search`, `info`,
   `outdated`, `doctor`.
 - Vocabulary is fixed in `GLOSSARY.md`: Registry, Package, App, Bin, Manifest, Artifact, Version, Revision,
   Publish, Install, Receipt. No Formula, Cask, Tap or Bottle.

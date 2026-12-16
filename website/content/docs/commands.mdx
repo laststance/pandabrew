@@ -15,11 +15,12 @@ description: Every panda command, its arguments and its options.
 
 ## Publishing
 
-| Command                   | What it does                                         |
-| ------------------------- | ---------------------------------------------------- |
-| `panda publish <path...>` | Publish Apps and Bins as a new Artifact of a Package |
+| Command                                   | What it does                                            |
+| ----------------------------------------- | ------------------------------------------------------- |
+| `panda publish <path...>`                 | Publish Apps and Bins as a new Artifact of a Package    |
+| `panda unpublish <package[@artifact]>...` | Remove Packages or specific Artifacts from the Registry |
 
-Options: `--name`/`-n`, `--version`, `--description`/`-d`, `--dry-run`, `--force`/`-f`. See [Publishing](/docs/publishing).
+`publish` options: `--name`/`-n`, `--version`, `--description`/`-d`, `--dry-run`, `--force`/`-f`. `unpublish` options: `--dry-run`, `--force`/`-f`. See [Publishing](/docs/publishing).
 
 ## Installing
 

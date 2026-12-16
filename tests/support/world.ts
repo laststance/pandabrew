@@ -14,8 +14,14 @@ import type {
   PublishOptions,
   PublishOutcome,
 } from '../../src/features/publish/publish.ts'
+import { unpublishPackage } from '../../src/features/publish/unpublish.ts'
+import type {
+  UnpublishContext,
+  UnpublishOptions,
+  UnpublishOutcome,
+} from '../../src/features/publish/unpublish.ts'
 import { GitHubClient } from '../../src/features/registry/github.ts'
-import { parseManifest } from '../../src/features/registry/manifest.ts'
+import { parseManifest, parsePackageSpec } from '../../src/features/registry/manifest.ts'
 import type { Manifest } from '../../src/features/registry/manifest.ts'
 import { Registry } from '../../src/features/registry/registry.ts'
 import { startFakeGitHub } from './fake-github.ts'
@@ -61,6 +67,9 @@ export type World = {
   publishContext(): PublishContext
   /** Publishes paths with the real use case. */
   publish(inputs: string[], options?: Partial<PublishOptions>): Promise<PublishOutcome>
+  unpublishContext(overrides?: Partial<UnpublishContext>): UnpublishContext
+  /** Unpublishes a Package or exact Artifact spec with the real use case. */
+  unpublish(spec: string, options?: Partial<UnpublishOptions>): Promise<UnpublishOutcome>
   /** Reads a Manifest straight from the fake repository; `undefined` when it has none. */
   manifest(name: string): Manifest | undefined
 }
@@ -138,6 +147,13 @@ export async function createWorld(): Promise<World> {
     prompter: undefined,
     now,
   })
+  const unpublishContext = (overrides: Partial<UnpublishContext> = {}): UnpublishContext => ({
+    registry,
+    receipts,
+    reporter: silentReporter,
+    prompter: undefined,
+    ...overrides,
+  })
 
   return {
     github,
@@ -168,6 +184,13 @@ export async function createWorld(): Promise<World> {
     publishContext,
     publish: (inputs, options = {}) =>
       publishPackage(publishContext(), inputs, { dryRun: false, force: false, ...options }),
+    unpublishContext,
+    unpublish: (spec, options = {}) =>
+      unpublishPackage(unpublishContext(), parsePackageSpec(spec), {
+        dryRun: false,
+        force: true,
+        ...options,
+      }),
     manifest(name) {
       const text = repo.files.get(`packages/${name}.json`)
       return text === undefined ? undefined : parseManifest(text, name)

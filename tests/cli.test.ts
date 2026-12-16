@@ -1,7 +1,9 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 
-import { expect, test } from 'vite-plus/test'
+import { expect, onTestFinished, test } from 'vite-plus/test'
 
 import { exec } from '../src/core/exec.ts'
 import { pathExists } from '../src/core/fs.ts'
@@ -539,4 +541,167 @@ test('warns only about kept Apps among the replaced, and clears a holder the use
   expect(replaced?.detail).not.toContain('.DS_Store')
   expect(await pathExists(emptied)).toBe(false)
   expect(await pathExists(holder)).toBe(true)
+})
+
+test('unpublishes a single Artifact and then the whole Package through the CLI', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await panda(world, ['publish', app])
+  await writeFile(path.join(app, 'Contents', 'Resources', 'note.txt'), 'rebuilt\n')
+  await panda(world, ['publish', app])
+
+  // Act
+  const dryRun = await panda(world, ['unpublish', 'hello@1.0.0', '--dry-run', '--json'])
+  const refused = await panda(world, ['unpublish', 'hello@1.0.0', '--json'])
+  const single = await panda(world, ['unpublish', 'hello@1.0.0', '--force', '--json'])
+  const whole = await panda(world, ['unpublish', 'hello', '--force', '--json'])
+  const searchAfter = await panda(world, ['search', '--json'])
+
+  // Assert
+  expect(dryRun.code).toBe(0)
+  expect(dryRun.json()).toMatchObject({
+    packages: [{ name: 'hello', status: 'dry-run', packageRemoved: false, remaining: 1 }],
+  })
+  expect(refused.code).toBe(1)
+  expect(refused.json()).toMatchObject({ code: 'NEEDS_FORCE' })
+  expect(single.code).toBe(0)
+  expect(single.json()).toMatchObject({
+    packages: [
+      {
+        name: 'hello',
+        status: 'unpublished',
+        packageRemoved: false,
+        remaining: 1,
+        removed: [{ version: '1.0.0', revision: 0, artifact: '1.0.0' }],
+      },
+    ],
+  })
+  expect(whole.code).toBe(0)
+  expect(whole.json()).toMatchObject({
+    packages: [
+      {
+        name: 'hello',
+        status: 'unpublished',
+        packageRemoved: true,
+        remaining: 0,
+        removed: [{ version: '1.0.0', revision: 1, artifact: '1.0.0_1' }],
+      },
+    ],
+  })
+  expect(searchAfter.json()).toMatchObject({ packages: [] })
+  expect(world.repo.releases).toEqual([])
+})
+
+test('shows a person the dry-run plan and progress lines for unpublish in a terminal', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await panda(world, ['publish', app])
+  await panda(world, ['install', 'hello'])
+
+  // Act
+  const dryRun = await panda(world, ['unpublish', 'hello', '--dry-run'], { tty: true })
+  const removed = await panda(world, ['unpublish', 'hello', '--force'], { tty: true })
+
+  // Assert
+  expect(dryRun.code).toBe(0)
+  expect(dryRun.stdout).toContain('Package    hello')
+  expect(dryRun.stdout).toContain('Action     Delete Package (Manifest and Releases)')
+  expect(removed.code).toBe(0)
+  expect(removed.stdout).toContain('🐼 Unpublishing hello (1 Artifact)')
+  expect(removed.stdout).toContain('✓ Removed packages/hello.json')
+  expect(removed.stdout).toContain('panda uninstall hello')
+  expect(removed.stdout).toContain(`🎋 hello unpublished from ${REGISTRY}`)
+})
+
+test('aborts a stalled upload through the built CLI binary instead of hanging forever', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  const stallServer = http.createServer((request, response) => {
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(201, { 'content-type': 'application/json' })
+      response.write('{"id":')
+    })
+  })
+  await new Promise<void>((resolve) => stallServer.listen(0, '127.0.0.1', resolve))
+  const stallOrigin = `http://127.0.0.1:${(stallServer.address() as AddressInfo).port}`
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        stallServer.closeAllConnections()
+        stallServer.close(() => resolve())
+      }),
+  )
+
+  // Act
+  const result = await panda(world, ['publish', app, '--json'], {
+    env: {
+      PANDABREW_GITHUB_UPLOADS_URL: stallOrigin,
+      PANDABREW_IDLE_TIMEOUT_MS: '200',
+    },
+  })
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    code: 'GITHUB_ERROR',
+    message: 'The upload stalled with no progress for 200ms.',
+  })
+  // Upload rollback removed the Release created for this stalled attempt.
+  expect(world.repo.releases).toEqual([])
+})
+
+test('aborts a stalled download through the built CLI binary instead of hanging forever', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const app = await makeApp(world.buildDir, 'Hello.app', { version: '1.0.0' })
+  await panda(world, ['publish', app])
+  const stallStorage = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': '100' })
+    response.write(Buffer.from('partial'))
+  })
+  await new Promise<void>((resolve) => stallStorage.listen(0, '127.0.0.1', resolve))
+  const stallOrigin = `http://127.0.0.1:${(stallStorage.address() as AddressInfo).port}`
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        stallStorage.closeAllConnections()
+        stallStorage.close(() => resolve())
+      }),
+  )
+  // Redirect the asset download to the stalled server.
+  world.github.failNext({ method: 'GET', path: /\/releases\/assets\/\d+$/ }, 302, 'Found', {
+    location: `${stallOrigin}/stalled.tar.zst`,
+  })
+
+  // Act
+  const result = await panda(world, ['install', 'hello', '--json'], {
+    env: { PANDABREW_IDLE_TIMEOUT_MS: '200' },
+  })
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    code: 'GITHUB_ERROR',
+    message: 'The download stalled with no progress for 200ms.',
+  })
+})
+
+test('uses made-up repository names in registry help examples', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+
+  // Act
+  const setHelp = await panda(world, ['registry', 'set', '--help'])
+  const initHelp = await panda(world, ['registry', 'init', '--help'])
+
+  // Assert
+  expect(setHelp.stdout).toContain('you/my-apps')
+  expect(setHelp.stdout).not.toContain('pandabrew-registry')
+  expect(initHelp.stdout).toContain('you/my-apps')
+  expect(initHelp.stdout).not.toContain('pandabrew-registry')
 })

@@ -52,4 +52,4 @@ A Registry is meant to be private. A public repository works too, and then anyon
 
 ## Removing things
 
-There is no `unpublish` command. To remove a build, delete its Release on GitHub and remove its entry from the Manifest; to remove a Package, delete its Releases and its Manifest file.
+Use `panda unpublish <package>` to remove a whole Package (its Manifest, Releases and git tags) or `panda unpublish <package>@<artifact>` to remove one exact Artifact. See [Publishing](/docs/publishing#unpublishing). Because a Registry is an ordinary GitHub repository, you can also remove its Manifest and Releases directly on GitHub.

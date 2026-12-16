@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
@@ -14,6 +15,10 @@ const DEFAULT_UPLOADS_URL = 'https://uploads.github.com'
 const API_VERSION = '2022-11-28'
 /** Requests that carry no file content give up after this long. */
 const REQUEST_TIMEOUT_MS = 30_000
+/** Transfers of file content give up after this long without any bytes moving. */
+const DEFAULT_IDLE_TIMEOUT_MS = 60_000
+/** Bounds read-ahead on upload streams so stalls stop progress reporting promptly. */
+const UPLOAD_CHUNK_BYTES = 16 * 1024
 
 const RepoSchema = z.object({
   full_name: z.string(),
@@ -45,6 +50,8 @@ export type GitHubOptions = {
   uploadsUrl?: string | undefined
   /** Sent as `User-Agent`; GitHub rejects requests without one. */
   userAgent?: string
+  /** Milliseconds an upload or download may sit idle with no bytes moving before aborting. */
+  idleTimeoutMs?: number | undefined
 }
 
 /** What Pandabrew needs to know about a repository. */
@@ -93,6 +100,8 @@ type SendOptions = {
   allow?: number[]
   /** `false` for transfers of file content, which may take long. */
   timeout?: boolean
+  /** Custom abort signal (for example an idle watchdog); replaces the default request timeout. */
+  signal?: AbortSignal
   redirect?: 'follow' | 'manual'
 }
 
@@ -114,15 +123,17 @@ export class GitHubClient {
   readonly #apiUrl: string
   readonly #uploadsUrl: string
   readonly #userAgent: string
+  readonly #idleTimeoutMs: number
 
   /**
-   * @param options - The token, and optionally other base URLs.
+   * @param options - The token, and optionally other base URLs or transfer timeouts.
    */
   constructor(options: GitHubOptions) {
     this.#token = options.token
     this.#apiUrl = (options.apiUrl ?? DEFAULT_API_URL).replace(/\/+$/, '')
     this.#uploadsUrl = (options.uploadsUrl ?? DEFAULT_UPLOADS_URL).replace(/\/+$/, '')
     this.#userAgent = options.userAgent ?? 'pandabrew'
+    this.#idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
   }
 
   /**
@@ -265,6 +276,37 @@ export class GitHubClient {
   }
 
   /**
+   * Deletes a text file with one commit on the default branch.
+   *
+   * Used by `panda unpublish` when removing a Package or its last remaining Artifact.
+   *
+   * @param repo - `owner/name`.
+   * @param filePath - Path inside the repository.
+   * @param file - `message` is the commit message and `sha` the blob SHA being deleted.
+   * @returns `true` when deleted, `false` when the file was already absent.
+   * @throws PandaError `CONFLICT` when the file changed since `sha` was read.
+   */
+  async deleteFile(
+    repo: string,
+    filePath: string,
+    file: { message: string; sha: string },
+  ): Promise<boolean> {
+    const response = await this.#send(
+      'DELETE',
+      `${this.#apiUrl}/repos/${repo}/contents/${encodePath(filePath)}`,
+      {
+        json: { message: file.message, sha: file.sha },
+        allow: [404, 409],
+      },
+    )
+    if (response.status === 404) return false
+    if (response.status === 409) {
+      throw new PandaError('CONFLICT', `${filePath} changed in ${repo} while it was being deleted.`)
+    }
+    return true
+  }
+
+  /**
    * Finds the published Release of a tag.
    *
    * @returns The Release, or `undefined` when the tag has none.
@@ -286,6 +328,7 @@ export class GitHubClient {
    *
    * @param release - `tag` is the new git tag, `name` the title and `body` the notes.
    * @returns The new Release.
+   * @throws PandaError `CONFLICT` when a Release already exists for `release.tag`.
    */
   async createRelease(
     repo: string,
@@ -293,7 +336,26 @@ export class GitHubClient {
   ): Promise<Release> {
     const response = await this.#send('POST', `${this.#apiUrl}/repos/${repo}/releases`, {
       json: { tag_name: release.tag, name: release.name, body: release.body },
+      allow: [422],
     })
+    if (response.status === 422) {
+      const detail = await readErrorBody(response)
+      // Only a duplicate Release on this tag is a Revision conflict; other 422s (validation, immutable releases) are real errors.
+      const duplicateTag =
+        detail.errors.some(
+          (entry) => entry.field === 'tag_name' && entry.code === 'already_exists',
+        ) || detail.message.includes('already_exists')
+      if (duplicateTag) {
+        throw new PandaError(
+          'CONFLICT',
+          `A Release already exists for tag ${release.tag} in ${repo}.`,
+        )
+      }
+      throw new PandaError(
+        'GITHUB_ERROR',
+        `GitHub refused to create Release ${release.tag}: ${detail.message}`,
+      )
+    }
     return toRelease(ReleaseSchema.parse(await response.json()))
   }
 
@@ -308,25 +370,34 @@ export class GitHubClient {
 
   /**
    * Deletes a git tag; a tag that does not exist is not an error.
+   *
+   * GitHub answers 422 with "Reference does not exist" for a missing tag; any other 422
+   * (such as a protected or immutable tag) is reported as an error instead of swallowed.
    */
   async deleteTag(repo: string, tag: string): Promise<void> {
-    await this.#send(
+    const response = await this.#send(
       'DELETE',
       `${this.#apiUrl}/repos/${repo}/git/refs/tags/${encodeURIComponent(tag)}`,
       {
         allow: [404, 422],
       },
     )
+    if (response.status === 422) {
+      const message = await readMessage(response)
+      if (message.includes('Reference does not exist')) return
+      throw new PandaError('GITHUB_ERROR', `GitHub refused to delete tag ${tag}: ${message}`)
+    }
   }
 
   /**
-   * Uploads a file as an asset of a Release, streaming it from disk.
+   * Uploads a file as an asset of a Release, streaming it from disk with an idle timeout.
    *
    * @param repo - `owner/name`.
    * @param releaseId - The Release to attach the asset to.
    * @param asset - `name` is the asset's file name, `file` its path on disk and `size` its size in bytes.
    * @param onProgress - Called with the number of bytes sent so far.
    * @returns The stored asset.
+   * @throws PandaError `GITHUB_ERROR` when the upload stalls, fails, or is refused.
    */
   async uploadAsset(
     repo: string,
@@ -334,39 +405,70 @@ export class GitHubClient {
     asset: { name: string; file: string; size: number },
     onProgress?: (sentBytes: number) => void,
   ): Promise<UploadedAsset> {
+    const guard = createIdleGuard(this.#idleTimeoutMs, 'upload')
     let sent = 0
+    const readStream = createReadStream(asset.file, { highWaterMark: UPLOAD_CHUNK_BYTES })
     const meter = new Transform({
+      highWaterMark: UPLOAD_CHUNK_BYTES,
       transform(chunk: Buffer, _encoding, done) {
+        guard.touch()
         sent += chunk.length
         onProgress?.(sent)
         done(null, chunk)
       },
     })
-    // pipeline closes the file when the request ends early, and ends the body with an error when the read fails.
-    pipeline(createReadStream(asset.file), meter).catch(() => {})
+    // pipeline closes the file when the request ends or aborts early, and propagates read failures.
+    const piped = pipeline(readStream, meter, { signal: guard.signal }).catch(() => {})
 
     const url = `${this.#uploadsUrl}/repos/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(asset.name)}`
-    const response = await this.#send('POST', url, {
-      // GitHub wants the length up front; with it the body is not sent in chunked encoding.
-      headers: { 'content-type': 'application/zstd', 'content-length': String(asset.size) },
-      body: Readable.toWeb(meter) as unknown as RequestBody,
-      timeout: false,
-    })
-    return AssetSchema.parse(await response.json())
+    try {
+      const response = await this.#send('POST', url, {
+        // GitHub wants the length up front; with it the body is not sent in chunked encoding.
+        headers: { 'content-type': 'application/zstd', 'content-length': String(asset.size) },
+        body: Readable.toWeb(meter, {
+          strategy: { highWaterMark: 1 },
+        }) as unknown as RequestBody,
+        signal: guard.signal,
+      })
+      guard.touch()
+      const text = await response.text().catch((error: unknown) => {
+        if (guard.timedOut()) throw guard.error()
+        throw unreachable(error)
+      })
+      let parsedJson: unknown
+      try {
+        parsedJson = JSON.parse(text)
+      } catch (error) {
+        throw new PandaError('GITHUB_ERROR', `GitHub returned an invalid upload answer.`, {
+          cause: error,
+        })
+      }
+      return AssetSchema.parse(parsedJson)
+    } catch (error) {
+      if (guard.timedOut()) throw guard.error()
+      throw error
+    } finally {
+      guard.dispose()
+      readStream.destroy()
+      meter.destroy()
+      await piped
+    }
   }
 
   /**
-   * Downloads a release asset to a file and reports its checksum.
+   * Downloads a release asset to a file and reports its checksum, aborting if no bytes arrive.
    *
-   * GitHub answers with a redirect to a signed storage URL. That request must not carry
-   * the token (the storage service rejects two credentials), so the redirect is followed by hand.
+   * GitHub answers with a redirect to a signed storage URL (or occasionally streams a direct 200).
+   * The redirected request must not carry the token (the storage service rejects two credentials),
+   * so the redirect is followed by hand. Both direct 200 and redirected responses share the idle
+   * watchdog so healthy slow transfers finish while stalled connections fail cleanly.
    *
    * @param repo - `owner/name`.
    * @param assetId - The asset's id, as recorded in the Manifest.
    * @param destination - Path of the file to write.
    * @param onProgress - Called with the bytes received so far and the total when the server gave one.
    * @returns Size and lower-case hex SHA-256 of what was written, or `undefined` when there is no asset with that id.
-   * @throws PandaError `GITHUB_ERROR` when the download fails.
+   * @throws PandaError `GITHUB_ERROR` when the download stalls or fails.
    */
   async downloadAsset(
     repo: string,
@@ -374,55 +476,97 @@ export class GitHubClient {
     destination: string,
     onProgress?: (receivedBytes: number, totalBytes: number | undefined) => void,
   ): Promise<{ size: number; sha256: string } | undefined> {
-    let response = await this.#send(
+    let guard = createIdleGuard(this.#idleTimeoutMs, 'download')
+    let fileOpened = false
+    try {
+      const opened = await this.#openAssetStream(repo, assetId, guard)
+      if (opened === undefined) return undefined
+      guard = opened.guard
+      const { response } = opened
+      if (response.body === null)
+        throw new PandaError('GITHUB_ERROR', 'The download has no content.')
+
+      const total = Number(response.headers.get('content-length')) || undefined
+      const hash = createHash('sha256')
+      let size = 0
+      const meter = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          guard.touch()
+          hash.update(chunk)
+          size += chunk.length
+          onProgress?.(size, total)
+          done(null, chunk)
+        },
+      })
+      fileOpened = true
+      await pipeline(
+        Readable.fromWeb(response.body as unknown as NodeReadableStream),
+        meter,
+        createWriteStream(destination),
+        { signal: guard.signal },
+      )
+      return { size, sha256: hash.digest('hex') }
+    } catch (error) {
+      // Remove only a partial file that this transfer actually created.
+      if (fileOpened) await rm(destination, { force: true }).catch(() => {})
+      if (guard.timedOut()) throw guard.error()
+      if (error instanceof PandaError) throw error
+      throw new PandaError('GITHUB_ERROR', `The download was interrupted: ${errorMessage(error)}`, {
+        cause: error,
+      })
+    } finally {
+      guard.dispose()
+    }
+  }
+
+  /** Requests a release asset and manually follows a 3xx redirect without forwarding the token. */
+  async #openAssetStream(
+    repo: string,
+    assetId: number,
+    initialGuard: IdleGuard,
+  ): Promise<{ response: Response; guard: IdleGuard } | undefined> {
+    const initial = await this.#send(
       'GET',
       `${this.#apiUrl}/repos/${repo}/releases/assets/${assetId}`,
       {
         headers: { accept: 'application/octet-stream' },
         redirect: 'manual',
-        timeout: false,
+        signal: initialGuard.signal,
         allow: [404],
       },
     )
-    if (response.status === 404) return undefined
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location')
-      await response.body?.cancel()
-      if (location === null)
-        throw new PandaError('GITHUB_ERROR', 'GitHub sent a redirect without a location.')
-      response = await fetch(location, { headers: { 'user-agent': this.#userAgent } }).catch(
-        (error: unknown) => {
-          throw unreachable(error)
-        },
-      )
-      if (!response.ok)
-        throw new PandaError('GITHUB_ERROR', `The download failed with status ${response.status}.`)
+    if (initial.status === 404) return undefined
+    if (initial.status < 300 || initial.status >= 400) {
+      initialGuard.touch()
+      return { response: initial, guard: initialGuard }
     }
-    if (response.body === null) throw new PandaError('GITHUB_ERROR', 'The download has no content.')
 
-    const total = Number(response.headers.get('content-length')) || undefined
-    const hash = createHash('sha256')
-    let size = 0
-    const meter = new Transform({
-      transform(chunk: Buffer, _encoding, done) {
-        hash.update(chunk)
-        size += chunk.length
-        onProgress?.(size, total)
-        done(null, chunk)
-      },
-    })
+    const location = initial.headers.get('location')
+    await initial.body?.cancel()
+    if (location === null)
+      throw new PandaError('GITHUB_ERROR', 'GitHub sent a redirect without a location.')
+    initialGuard.dispose()
+    const storageGuard = createIdleGuard(this.#idleTimeoutMs, 'download')
     try {
-      await pipeline(
-        Readable.fromWeb(response.body as unknown as NodeReadableStream),
-        meter,
-        createWriteStream(destination),
-      )
-    } catch (error) {
-      throw new PandaError('GITHUB_ERROR', `The download was interrupted: ${errorMessage(error)}`, {
-        cause: error,
+      const redirected = await fetch(location, {
+        headers: { 'user-agent': this.#userAgent },
+        signal: storageGuard.signal,
+      }).catch((error: unknown) => {
+        if (storageGuard.timedOut()) throw storageGuard.error()
+        throw unreachable(error)
       })
+      if (!redirected.ok) {
+        throw new PandaError(
+          'GITHUB_ERROR',
+          `The download failed with status ${redirected.status}.`,
+        )
+      }
+      storageGuard.touch()
+      return { response: redirected, guard: storageGuard }
+    } catch (error) {
+      storageGuard.dispose()
+      throw error
     }
-    return { size, sha256: hash.digest('hex') }
   }
 
   /** Sends one request with the token and turns every unexpected status into a `PandaError`. */
@@ -447,7 +591,8 @@ export class GitHubClient {
       // Required by fetch for a body that is a stream.
       init.duplex = 'half'
     }
-    if (options.timeout !== false) init.signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    if (options.signal !== undefined) init.signal = options.signal
+    else if (options.timeout !== false) init.signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 
     const response = await fetch(url, init).catch((error: unknown) => {
       throw unreachable(error)
@@ -494,16 +639,93 @@ function unreachable(error: unknown): PandaError {
   })
 }
 
-/** Reads the `message` GitHub puts into its error answers. */
-async function readMessage(response: Response): Promise<string> {
+/** A watchdog that aborts a streaming transfer after `timeoutMs` without progress. */
+type IdleGuard = {
+  readonly signal: AbortSignal
+  /** Resets the idle countdown after bytes move or headers arrive. */
+  touch(): void
+  /** True once the watchdog itself aborted the transfer. */
+  timedOut(): boolean
+  /** The user-facing error explaining that the transfer stalled. */
+  error(): PandaError
+  /** Stops the timer so nothing keeps the event loop alive. */
+  dispose(): void
+}
+
+/**
+ * Starts an idle-timeout watchdog for one upload or download transfer.
+ *
+ * Unlike `AbortSignal.timeout`, the timer resets every time `touch()` is called, so a
+ * large Artifact on a slow connection finishes while a silently stalled socket aborts.
+ *
+ * @param timeoutMs - Maximum silent gap between chunks or response arrival.
+ * @param operation - Shown in the timeout message.
+ * @returns The watchdog controls; callers must call `dispose()` in a `finally` block.
+ */
+function createIdleGuard(timeoutMs: number, operation: 'upload' | 'download'): IdleGuard {
+  const controller = new AbortController()
+  let expired = false
+  let disposed = false
+  const duration = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`
+  const stallError = new PandaError(
+    'GITHUB_ERROR',
+    `The ${operation} stalled with no progress for ${duration}.`,
+    { hint: 'Check the network connection and try again.' },
+  )
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = (): void => {
+    if (expired || disposed) return
+    if (timer !== undefined) clearTimeout(timer)
+    timer = setTimeout(() => {
+      expired = true
+      controller.abort(stallError)
+    }, timeoutMs)
+  }
+  arm()
+
+  return {
+    signal: controller.signal,
+    touch: arm,
+    timedOut: () => expired,
+    error: () => stallError,
+    dispose() {
+      disposed = true
+      if (timer !== undefined) clearTimeout(timer)
+    },
+  }
+}
+
+const GitHubErrorBodySchema = z.object({
+  message: z.string(),
+  errors: z
+    .array(
+      z.object({
+        resource: z.string().optional(),
+        field: z.string().optional(),
+        code: z.string().optional(),
+      }),
+    )
+    .optional(),
+})
+
+/** Reads the `message` and structured `errors` GitHub puts into its error answers. */
+async function readErrorBody(
+  response: Response,
+): Promise<{ message: string; errors: { resource?: string; field?: string; code?: string }[] }> {
   const text = await response.text().catch(() => '')
   try {
-    const parsed = z.object({ message: z.string() }).safeParse(JSON.parse(text))
-    if (parsed.success) return parsed.data.message
+    const parsed = GitHubErrorBodySchema.safeParse(JSON.parse(text))
+    if (parsed.success) return { message: parsed.data.message, errors: parsed.data.errors ?? [] }
   } catch {
     // Not JSON: fall through to the raw text.
   }
-  return text.slice(0, 200) || response.statusText
+  return { message: text.slice(0, 200) || response.statusText, errors: [] }
+}
+
+/** Reads the `message` GitHub puts into its error answers. */
+async function readMessage(response: Response): Promise<string> {
+  return (await readErrorBody(response)).message
 }
 
 /** Builds the error for an answer the caller did not expect. */
@@ -514,7 +736,10 @@ async function toError(method: string, url: string, response: Response): Promise
       hint: 'Run `gh auth login`, or set PANDABREW_GITHUB_TOKEN to a token that can read the Registry.',
     })
   }
-  if (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0') {
+  if (
+    response.status === 429 ||
+    (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0')
+  ) {
     return new PandaError('GITHUB_ERROR', "GitHub's rate limit is used up.", {
       hint: 'Wait a few minutes and try again.',
     })

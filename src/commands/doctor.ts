@@ -4,6 +4,7 @@ import path from 'node:path'
 import { readConfig } from '../core/config.ts'
 import { PandaError } from '../core/errors.ts'
 import { isLinkTo, pathExists } from '../core/fs.ts'
+import { VERSION } from '../core/version.ts'
 import { GitHubClient } from '../features/registry/github.ts'
 import { findToken } from '../features/registry/token.ts'
 import { print, runCommand } from './runtime.ts'
@@ -71,6 +72,7 @@ async function checkToken(
       token,
       apiUrl: runtime.env.PANDABREW_GITHUB_API_URL,
       uploadsUrl: runtime.env.PANDABREW_GITHUB_UPLOADS_URL,
+      userAgent: `pandabrew/${VERSION}`,
     })
     const { login } = await github.getUser()
     return {

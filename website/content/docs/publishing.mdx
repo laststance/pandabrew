@@ -60,3 +60,18 @@ The Manifest is written last. Until then no other Mac can see the new build, so 
 ## Leaving something out
 
 A Package is whatever its latest Artifact holds. If you publish `notez` once with `NoteZ.app` and the `notez` command and later with the command alone, the App is no longer part of the Package, and `panda upgrade` moves it to the Trash on every Mac. Pandabrew names what a Publish leaves out, also in `--dry-run`, and asks before it goes ahead. In a script it stops with `NEEDS_FORCE` until you pass `--force`.
+
+## Unpublishing
+
+Remove a retired Package or one specific Artifact from the Registry with `panda unpublish`:
+
+```sh
+panda unpublish tableminus             # remove the whole Package (Manifest and all Releases)
+panda unpublish tableminus@1.0.0       # remove only Artifact 1.0.0 (revision 0), keeping 1.0.0_1
+panda unpublish tableminus@1.0.0_1     # remove one exact Revision
+panda unpublish tableminus --dry-run   # preview what would be deleted
+```
+
+`panda unpublish` updates or deletes the Manifest first, then deletes the matching GitHub Releases and git tags, so `panda install` never sees a broken reference. Removing the sole remaining Artifact of a Package also deletes its Manifest file. Because Release assets cannot be restored once deleted, `panda unpublish` asks before deleting (or needs `--force` in a script).
+
+Local installs on your Macs are never touched by `panda unpublish`; run `panda uninstall <package>` to remove an installed App or Bin from this Mac.
