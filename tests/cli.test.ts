@@ -1,13 +1,17 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 
 import { expect, onTestFinished, test } from 'vite-plus/test'
 
 import { exec } from '../src/core/exec.ts'
 import { pathExists } from '../src/core/fs.ts'
-import { panda } from './support/cli.ts'
+import { VERSION } from '../src/core/version.ts'
+import { panda, pandaCommand } from './support/cli.ts'
 import { machOHeader, makeApp, makeBin, tempDir } from './support/fixtures.ts'
 import { REGISTRY, createWorld } from './support/world.ts'
 import type { World } from './support/world.ts'
@@ -771,4 +775,325 @@ test('simulates cumulative Artifact removals in --dry-run and rejects overlappin
   expect(overlap.code).toBe(1)
   expect(overlap.json()).toMatchObject({ code: 'INVALID_INPUT' })
   expect(world.manifest('hello')?.artifacts).toHaveLength(2)
+})
+
+async function startLocalServer(
+  handler: (request: IncomingMessage, response: ServerResponse) => void,
+): Promise<string> {
+  const server = http.createServer(handler)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections()
+        server.close(() => resolve())
+      }),
+  )
+  return origin
+}
+
+async function createUpdatableCli(
+  world: World,
+  mode: 'succeed' | 'fail',
+): Promise<{
+  command: { file: string; args: string[] }
+  env: Record<string, string>
+  method: 'binary' | 'npm'
+  expectedTarget: string
+  npmCallsFile?: string
+}> {
+  const base = pandaCommand()
+  if (base.kind === 'binary') {
+    const dir = await tempDir('e2e-binary-self-update')
+    const copiedBinary = path.join(dir, 'panda')
+    await copyFile(base.file, copiedBinary)
+    await chmod(copiedBinary, 0o755)
+
+    const replacement = '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "99.0.0"; fi\n'
+    const gzipped = gzipSync(Buffer.from(replacement, 'utf8'))
+    const sha256 = createHash('sha256').update(gzipped).digest('hex')
+    const apiOrigin = await startLocalServer((request, response) => {
+      if (mode === 'fail') {
+        response.writeHead(500, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ message: 'Internal Server Error' }))
+        return
+      }
+      if (request.url === '/repos/laststance/pandabrew/releases?per_page=100') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(
+          JSON.stringify([
+            {
+              tag_name: 'v99.0.0',
+              draft: false,
+              prerelease: false,
+              published_at: '2026-01-02T00:00:00Z',
+              assets: [
+                {
+                  name: 'panda-darwin-arm64.gz',
+                  size: gzipped.length,
+                  browser_download_url: `${apiOrigin}/downloads/panda.gz`,
+                  digest: `sha256:${sha256}`,
+                },
+                {
+                  name: 'panda-darwin-x64.gz',
+                  size: gzipped.length,
+                  browser_download_url: `${apiOrigin}/downloads/panda.gz`,
+                  digest: `sha256:${sha256}`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      if (request.url === '/downloads/panda.gz') {
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': String(gzipped.length),
+        })
+        response.end(gzipped)
+        return
+      }
+      response.writeHead(404).end()
+    })
+
+    return {
+      command: { file: copiedBinary, args: [] },
+      env: {
+        PANDABREW_NO_SELF_UPDATE: '0',
+        PANDABREW_SELF_UPDATE_API_URL: apiOrigin,
+      },
+      method: 'binary',
+      expectedTarget: copiedBinary,
+    }
+  }
+
+  const root = await tempDir('e2e-npm-self-update')
+  const entryScript = base.args[0] ?? ''
+  const launcherDir = path.join(root, 'lib', 'node_modules', 'pandabrew', 'dist')
+  await mkdir(launcherDir, { recursive: true })
+  const launcherPath = path.join(launcherDir, 'bin.mjs')
+  await writeFile(
+    launcherPath,
+    `#!/usr/bin/env node\nimport { pathToFileURL } from 'node:url'\nawait import(pathToFileURL(${JSON.stringify(entryScript)}).href)\n`,
+    { mode: 0o755 },
+  )
+
+  const toolsDir = path.join(root, 'tools')
+  const npmCallsFile = path.join(root, 'npm-calls.txt')
+  const npmScript =
+    mode === 'succeed'
+      ? `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmCallsFile}'\n`
+      : '#!/bin/sh\necho "npm ERR! EACCES permission denied" >&2\nexit 1\n'
+  await makeBin(toolsDir, 'npm', npmScript)
+
+  const npmOrigin = await startLocalServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ 'dist-tags': { latest: '99.0.0' } }))
+  })
+
+  return {
+    command: { file: base.file, args: [launcherPath] },
+    env: {
+      PANDABREW_NO_SELF_UPDATE: '0',
+      PANDABREW_NPM_REGISTRY_URL: npmOrigin,
+      PATH: `${toolsDir}:${world.paths.binDir}:/usr/bin:/bin`,
+    },
+    method: 'npm',
+    expectedTarget: 'npm install --global pandabrew@99.0.0',
+    npmCallsFile,
+  }
+}
+
+test('includes self in bare panda upgrade JSON output and omits it when targeting a specific Package', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  const isBinary = pandaCommand().kind === 'binary'
+  const emptyApiOrigin = isBinary
+    ? await startLocalServer((_request, response) => {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify([]))
+      })
+    : undefined
+
+  // Act
+  const bare = await panda(world, ['upgrade', '--json'], {
+    env: {
+      PANDABREW_NO_SELF_UPDATE: '0',
+      ...(emptyApiOrigin === undefined ? {} : { PANDABREW_SELF_UPDATE_API_URL: emptyApiOrigin }),
+    },
+  })
+  const targeted = await panda(world, ['upgrade', 'hello', '--json'], {
+    env: {
+      PANDABREW_NO_SELF_UPDATE: '0',
+      ...(emptyApiOrigin === undefined ? {} : { PANDABREW_SELF_UPDATE_API_URL: emptyApiOrigin }),
+    },
+  })
+
+  // Assert
+  expect(bare.code).toBe(0)
+  expect(targeted.code).toBe(0)
+  const expectedSelf = isBinary
+    ? { status: 'current', method: 'binary', version: VERSION }
+    : { status: 'skipped', version: VERSION, reason: 'running from a local build' }
+  expect(bare.json()).toEqual({
+    self: expectedSelf,
+    upgraded: [],
+    current: ['hello'],
+    skipped: [],
+    failed: [],
+  })
+  const targetedJson = targeted.json() as Record<string, unknown>
+  expect('self' in targetedJson).toBe(false)
+  expect(targetedJson).toEqual({
+    upgraded: [],
+    current: ['hello'],
+    skipped: [],
+    failed: [],
+  })
+})
+
+test('updates both Pandabrew and an outdated installed Package in a single bare panda upgrade', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  await writeFile(bin, '#!/bin/sh\necho two\n')
+  await world.publish([bin], { version: '0.2.0' })
+  const cli = await createUpdatableCli(world, 'succeed')
+
+  // Act
+  const result = await panda(world, ['upgrade', '--json'], {
+    command: cli.command,
+    env: cli.env,
+  })
+
+  // Assert
+  expect(result.code).toBe(0)
+  expect(result.json()).toMatchObject({
+    self: {
+      status: 'updated',
+      method: cli.method,
+      previous: VERSION,
+      version: '99.0.0',
+      target: cli.expectedTarget,
+    },
+    upgraded: [
+      {
+        name: 'hello',
+        version: '0.2.0',
+        revision: 0,
+        artifact: '0.2.0',
+        previous: { version: '0.1.0', revision: 0, artifact: '0.1.0' },
+      },
+    ],
+    current: [],
+    skipped: [],
+    failed: [],
+  })
+  expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe('two\n')
+  if (cli.npmCallsFile !== undefined) {
+    expect(await readFile(cli.npmCallsFile, 'utf8')).toBe('install --global pandabrew@99.0.0\n')
+  } else {
+    expect((await exec(cli.expectedTarget, ['--version'])).stdout.trim()).toBe('99.0.0')
+  }
+})
+
+test('still upgrades outdated Packages and exits with 1 when the Pandabrew self-update fails', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  await writeFile(bin, '#!/bin/sh\necho two\n')
+  await world.publish([bin], { version: '0.2.0' })
+  const cli = await createUpdatableCli(world, 'fail')
+
+  // Act
+  const result = await panda(world, ['upgrade', '--json'], {
+    command: cli.command,
+    env: cli.env,
+  })
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    self: {
+      status: 'failed',
+      method: cli.method,
+      version: VERSION,
+      code: cli.method === 'binary' ? 'GITHUB_ERROR' : 'SYSTEM_ERROR',
+    },
+    upgraded: [
+      {
+        name: 'hello',
+        version: '0.2.0',
+        revision: 0,
+        artifact: '0.2.0',
+      },
+    ],
+    failed: [],
+  })
+  expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe('two\n')
+})
+
+test('prints Pandabrew update progress without claiming everything is up to date when only Pandabrew updated', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  const cli = await createUpdatableCli(world, 'succeed')
+
+  // Act
+  const result = await panda(world, ['upgrade'], {
+    command: cli.command,
+    env: cli.env,
+    tty: true,
+  })
+
+  // Assert
+  expect(result.code).toBe(0)
+  expect(result.stdout).toContain(`🐼 Updating Pandabrew ${VERSION} → 99.0.0`)
+  expect(result.stdout).toContain('🎋 Pandabrew updated to 99.0.0')
+  expect(result.stdout).not.toContain('Everything is up to date')
+})
+
+test('tells the user to rerun panda upgrade when Pandabrew just updated and a Package Manifest is unreadable', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  const manifest = JSON.parse(world.repo.files.get('packages/hello.json') ?? '') as {
+    artifacts: Record<string, unknown>[]
+  }
+  manifest.artifacts.push({ ...manifest.artifacts[0], version: '0.2.0', arch: 'arm64e' })
+  world.repo.files.set('packages/hello.json', JSON.stringify(manifest))
+  const cli = await createUpdatableCli(world, 'succeed')
+
+  // Act
+  const result = await panda(world, ['upgrade', '--json'], {
+    command: cli.command,
+    env: cli.env,
+  })
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toMatchObject({
+    self: { status: 'updated', method: cli.method, version: '99.0.0' },
+    upgraded: [],
+    failed: [
+      {
+        name: 'hello',
+        code: 'INVALID_MANIFEST',
+        hint: 'Pandabrew was updated to 99.0.0; run `panda upgrade` again to upgrade this Package.',
+      },
+    ],
+  })
 })

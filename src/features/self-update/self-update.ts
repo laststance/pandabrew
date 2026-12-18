@@ -1,0 +1,871 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import {
+  constants as fsConstants,
+  createReadStream,
+  createWriteStream,
+  realpathSync,
+} from 'node:fs'
+import { access, chmod, rename, rm, stat } from 'node:fs/promises'
+import path from 'node:path'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
+import { createGunzip } from 'node:zlib'
+
+import { z } from 'zod'
+
+import { PandaError, errorMessage } from '../../core/errors.ts'
+import type { PandaErrorCode } from '../../core/errors.ts'
+import { exec } from '../../core/exec.ts'
+import { clampIdleTimeout, createIdleGuard, toDownloadError } from '../../core/idle.ts'
+import type { Reporter } from '../../core/reporter.ts'
+
+const DEFAULT_REPOSITORY = 'laststance/pandabrew'
+const DEFAULT_GITHUB_API_URL = 'https://api.github.com'
+const DEFAULT_NPM_REGISTRY_URL = 'https://registry.npmjs.org'
+const GITHUB_API_VERSION = '2022-11-28'
+const REQUEST_TIMEOUT_MS = 30_000
+const VERSION_CHECK_TIMEOUT_MS = 10_000
+const PACKAGE_MANAGER_TIMEOUT_MS = 120_000
+
+const SEMVER_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+const STABLE_RELEASE_TAG_PATTERN = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+const SHA256_DIGEST_PATTERN = /^sha256:([0-9a-f]{64})$/i
+const SHA256SUMS_LINE_PATTERN = /^([0-9a-f]{64})\s+\*?(.+)$/i
+const NODE_MODULES_PACKAGE_PATTERN = /(?:^|\/)node_modules\/pandabrew\//
+const EPHEMERAL_RUNNER_PATTERNS = ['/_npx/', '/pnpm/dlx/', '/.bun/install/cache/', '/bunx-']
+
+const ReleaseAssetSchema = z.object({
+  name: z.string(),
+  size: z.number().nonnegative().default(0),
+  browser_download_url: z.string(),
+  digest: z.string().nullish(),
+})
+
+const GitHubReleaseSchema = z.object({
+  tag_name: z.string(),
+  draft: z.boolean(),
+  prerelease: z.boolean(),
+  published_at: z.string().nullable().optional(),
+  assets: z.array(ReleaseAssetSchema).default([]),
+})
+
+const ReleasesSchema = z.array(GitHubReleaseSchema)
+
+const NpmPackageSchema = z.object({
+  'dist-tags': z.object({ latest: z.string() }).optional(),
+})
+
+type GitHubRelease = z.infer<typeof GitHubReleaseSchema>
+type ReleaseAsset = z.infer<typeof ReleaseAssetSchema>
+
+/** Package managers that can install Pandabrew globally from npm. */
+export type PackageManager = 'npm' | 'pnpm' | 'bun'
+
+/** How this running `panda` process was installed on this Mac. */
+export type SelfInstall =
+  | { kind: 'binary'; target: string; executablePath: string }
+  | { kind: 'package-manager'; manager: PackageManager; packageName: string }
+  | { kind: 'local'; reason: string }
+
+/** What happened when `panda upgrade` checked for a newer Pandabrew. */
+export type SelfUpdateOutcome =
+  | {
+      status: 'updated'
+      method: 'binary' | PackageManager
+      previous: string
+      version: string
+      target: string
+    }
+  | {
+      status: 'current'
+      method: 'binary' | PackageManager
+      version: string
+    }
+  | {
+      status: 'skipped'
+      version: string
+      reason: string
+    }
+  | {
+      status: 'failed'
+      method: 'binary' | PackageManager
+      version: string
+      code: PandaErrorCode
+      message: string
+      hint: string | undefined
+    }
+
+/** Everything `updateSelf` needs from the command layer or tests. */
+export type SelfUpdateContext = {
+  currentVersion: string
+  install: SelfInstall
+  reporter: Reporter
+  /** GitHub repository hosting standalone releases; defaults to `laststance/pandabrew`. */
+  repository?: string | undefined
+  /** Base URL of the GitHub REST API; overridden in tests. */
+  releaseApiUrl?: string | undefined
+  /** Optional GitHub token to avoid anonymous rate limits when listing releases. */
+  githubToken?: string | undefined
+  /** Base URL of the npm registry; defaults to env overrides or `https://registry.npmjs.org`. */
+  npmRegistryUrl?: string | undefined
+  /** Milliseconds a binary download may sit idle with no bytes moving before aborting. */
+  idleTimeoutMs?: number | undefined
+  /** Command runner for binary validation and package-manager installs; replaced in tests. */
+  runExec?: typeof exec | undefined
+  /** Environment checked for opt-out and npm registry overrides. */
+  env?: Record<string, string | undefined> | undefined
+}
+
+type ParsedSemver = {
+  major: bigint
+  minor: bigint
+  patch: bigint
+  prerelease: (bigint | string)[]
+}
+
+const PACKAGE_MANAGER_COMMANDS: Record<
+  PackageManager,
+  (packageName: string, version: string) => { command: string; args: string[] }
+> = {
+  npm: (packageName, version) => ({
+    command: 'npm',
+    args: ['install', '--global', `${packageName}@${version}`],
+  }),
+  pnpm: (packageName, version) => ({
+    command: 'pnpm',
+    args: ['add', '--global', `${packageName}@${version}`],
+  }),
+  bun: (packageName, version) => ({
+    command: 'bun',
+    args: ['add', '--global', `${packageName}@${version}`],
+  }),
+}
+
+/**
+ * Compares two strict SemVer 2.0.0 strings and reports whether `candidate` is newer than `current`.
+ *
+ * Used by both standalone GitHub release selection and npm dist-tag checks so multi-digit
+ * versions (`0.10.0 > 0.2.0`) and prereleases follow SemVer 2.0.0 precedence while invalid
+ * inputs never trigger an update.
+ *
+ * @param candidate - Version offered by a Release or npm registry.
+ * @param current - Version of the running Pandabrew CLI.
+ * @returns `true` only when both strings are valid SemVer 2.0.0 and `candidate > current`.
+ *
+ * @example
+ * ```ts
+ * isNewerVersion('0.10.0', '0.2.0') // true
+ * isNewerVersion('0.2.0', '0.2.0') // false
+ * ```
+ */
+export function isNewerVersion(candidate: string, current: string): boolean {
+  const next = parseSemver(candidate)
+  const base = parseSemver(current)
+  if (next === undefined || base === undefined) return false
+
+  if (next.major !== base.major) return next.major > base.major
+  if (next.minor !== base.minor) return next.minor > base.minor
+  if (next.patch !== base.patch) return next.patch > base.patch
+
+  return comparePrerelease(next.prerelease, base.prerelease) > 0
+}
+
+/**
+ * Determines how the running Pandabrew CLI was installed so `updateSelf` picks the right updater.
+ *
+ * Called once by `selfUpdateContext` in `src/commands/runtime.ts`. Resolves symlinks via
+ * `realpathSync` so invoking `pandabrew` replaces the real `panda` binary rather than
+ * clobbering the alias symlink, and recognizes global package-manager paths vs local checkouts.
+ *
+ * @param input - Build target, executable path, script entry path, and process environment.
+ * @returns A discriminated union identifying standalone binary, package manager, or local run.
+ *
+ * @example
+ * ```ts
+ * detectInstallation({ binaryTarget: 'darwin-arm64', execPath: '/Users/you/.local/bin/panda', entryPath: undefined, env: {} })
+ * ```
+ */
+export function detectInstallation(input: {
+  binaryTarget: string | undefined
+  execPath: string
+  entryPath: string | undefined
+  env: Record<string, string | undefined>
+}): SelfInstall {
+  if (input.binaryTarget !== undefined) {
+    return {
+      kind: 'binary',
+      target: input.binaryTarget,
+      executablePath: safeRealpath(input.execPath),
+    }
+  }
+
+  if (input.entryPath === undefined || input.entryPath === '') {
+    return { kind: 'local', reason: 'running from a local build' }
+  }
+
+  const resolvedEntry = safeRealpath(input.entryPath)
+  if (!NODE_MODULES_PACKAGE_PATTERN.test(resolvedEntry)) {
+    return { kind: 'local', reason: 'running from a local build' }
+  }
+
+  if (EPHEMERAL_RUNNER_PATTERNS.some((pattern) => resolvedEntry.includes(pattern))) {
+    return { kind: 'local', reason: 'running from a temporary package runner' }
+  }
+
+  return {
+    kind: 'package-manager',
+    manager: detectPackageManager(resolvedEntry, input.env),
+    packageName: 'pandabrew',
+  }
+}
+
+/**
+ * Checks whether the user disabled automatic Pandabrew self-updates via `PANDABREW_NO_SELF_UPDATE`.
+ *
+ * Called at the start of `updateSelf` so CI jobs and automated tests can isolate Package upgrades
+ * from Pandabrew self-update network calls.
+ *
+ * @param env - Environment variables to inspect.
+ * @returns `true` when `PANDABREW_NO_SELF_UPDATE` is set to anything other than `""`, `"0"`, or `"false"`.
+ *
+ * @example
+ * ```ts
+ * isSelfUpdateDisabled({ PANDABREW_NO_SELF_UPDATE: '1' }) // true
+ * isSelfUpdateDisabled({ PANDABREW_NO_SELF_UPDATE: 'false' }) // false
+ * ```
+ */
+export function isSelfUpdateDisabled(env: Record<string, string | undefined>): boolean {
+  const value = env.PANDABREW_NO_SELF_UPDATE?.trim().toLowerCase()
+  return value !== undefined && value !== '' && value !== '0' && value !== 'false'
+}
+
+/**
+ * Checks for and applies a Pandabrew self-update matching how the CLI was installed.
+ *
+ * Called by `panda upgrade` when no Package names are given. Never throws an expected
+ * failure: errors are caught and returned as `{ status: 'failed', ... }` so Package
+ * upgrades still proceed afterwards.
+ *
+ * @param context - Current version, detected installation kind, reporter, and overrides.
+ * @returns Whether Pandabrew was updated, already current, skipped, or failed.
+ *
+ * @example
+ * ```ts
+ * const self = await updateSelf(selfUpdateContext(runtime, token))
+ * ```
+ */
+export async function updateSelf(context: SelfUpdateContext): Promise<SelfUpdateOutcome> {
+  if (isSelfUpdateDisabled(context.env ?? {})) {
+    return {
+      status: 'skipped',
+      version: context.currentVersion,
+      reason: 'disabled by PANDABREW_NO_SELF_UPDATE',
+    }
+  }
+
+  if (context.install.kind === 'local') {
+    return {
+      status: 'skipped',
+      version: context.currentVersion,
+      reason: context.install.reason,
+    }
+  }
+
+  const method = context.install.kind === 'binary' ? 'binary' : context.install.manager
+  try {
+    if (context.install.kind === 'binary') {
+      return await updateBinary(context, context.install)
+    }
+    return await updatePackageManager(context, context.install)
+  } catch (error) {
+    const failure =
+      error instanceof PandaError
+        ? error
+        : new PandaError('SYSTEM_ERROR', errorMessage(error), { cause: error })
+    return {
+      status: 'failed',
+      method,
+      version: context.currentVersion,
+      code: failure.code,
+      message: failure.message,
+      hint: failure.hint,
+    }
+  }
+}
+
+async function updateBinary(
+  context: SelfUpdateContext,
+  install: Extract<SelfInstall, { kind: 'binary' }>,
+): Promise<SelfUpdateOutcome> {
+  const userAgent = `pandabrew/${context.currentVersion}`
+  const releases = await fetchReleases(context, userAgent)
+  const assetName = `panda-${install.target}.gz`
+  const selected = selectLatestRelease(releases, context.currentVersion, assetName)
+  if (selected === undefined) {
+    return { status: 'current', method: 'binary', version: context.currentVersion }
+  }
+
+  await assertWritableDir(install.executablePath)
+  const expectedSha256 = await resolveExpectedSha256(selected.release, selected.asset, userAgent)
+
+  context.reporter.step(`Updating Pandabrew ${context.currentVersion} → ${selected.version}`)
+  const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`
+  const downloadPath = `${install.executablePath}.panda-dl-${suffix}`
+  const stagedPath = `${install.executablePath}.panda-new-${suffix}`
+
+  try {
+    const actualSha256 = await downloadWithSha256(
+      selected.asset.browser_download_url,
+      downloadPath,
+      {
+        assetName: selected.asset.name,
+        assetSize: selected.asset.size,
+        userAgent,
+        idleTimeoutMs: context.idleTimeoutMs,
+        reporter: context.reporter,
+      },
+    )
+
+    if (!timingSafeEqual(Buffer.from(actualSha256, 'hex'), Buffer.from(expectedSha256, 'hex'))) {
+      throw new PandaError(
+        'CHECKSUM_MISMATCH',
+        `Checksum mismatch for ${selected.asset.name} (expected ${expectedSha256}, got ${actualSha256}).`,
+      )
+    }
+
+    const mode = await resolveExecutableMode(install.executablePath)
+    await decompressFile(downloadPath, stagedPath, mode, selected.asset.name)
+    await rm(downloadPath, { force: true })
+
+    await verifyStagedBinary(stagedPath, selected.version, context.runExec ?? exec)
+    await rename(stagedPath, install.executablePath)
+  } finally {
+    await rm(downloadPath, { force: true }).catch(() => {})
+    await rm(stagedPath, { force: true }).catch(() => {})
+  }
+
+  context.reporter.done(install.executablePath)
+  context.reporter.success(`Pandabrew updated to ${selected.version}`)
+  return {
+    status: 'updated',
+    method: 'binary',
+    previous: context.currentVersion,
+    version: selected.version,
+    target: install.executablePath,
+  }
+}
+
+async function updatePackageManager(
+  context: SelfUpdateContext,
+  install: Extract<SelfInstall, { kind: 'package-manager' }>,
+): Promise<SelfUpdateOutcome> {
+  const npmBase = resolveNpmRegistryUrl(context)
+  const userAgent = `pandabrew/${context.currentVersion}`
+  const latest = await fetchNpmLatest(npmBase, install.packageName, userAgent)
+  if (latest === undefined || !isNewerVersion(latest, context.currentVersion)) {
+    return { status: 'current', method: install.manager, version: context.currentVersion }
+  }
+
+  const { command, args } = PACKAGE_MANAGER_COMMANDS[install.manager](install.packageName, latest)
+  const commandLine = `${command} ${args.join(' ')}`
+  context.reporter.step(`Updating Pandabrew ${context.currentVersion} → ${latest}`)
+
+  const runExec = context.runExec ?? exec
+  const result = await runExec(command, args, { timeoutMs: PACKAGE_MANAGER_TIMEOUT_MS })
+  if (result.code !== 0) {
+    const detail = result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`
+    throw new PandaError('SYSTEM_ERROR', `${commandLine} failed: ${detail}`, {
+      hint: `Run \`${commandLine}\` yourself to see the full output.`,
+    })
+  }
+
+  context.reporter.done(commandLine)
+  context.reporter.success(`Pandabrew updated to ${latest}`)
+  return {
+    status: 'updated',
+    method: install.manager,
+    previous: context.currentVersion,
+    version: latest,
+    target: commandLine,
+  }
+}
+
+function parseSemver(version: string): ParsedSemver | undefined {
+  const match = SEMVER_PATTERN.exec(version)
+  if (match === null) return undefined
+  const [, majorText, minorText, patchText, preText] = match
+  if (majorText === undefined || minorText === undefined || patchText === undefined) {
+    return undefined
+  }
+
+  const prerelease: (bigint | string)[] = []
+  if (preText !== undefined) {
+    for (const identifier of preText.split('.')) {
+      if (!/^\d+$/.test(identifier)) {
+        prerelease.push(identifier)
+        continue
+      }
+      // SemVer 2.0.0 forbids leading zeros in numeric prerelease identifiers.
+      if (identifier.length > 1 && identifier.startsWith('0')) return undefined
+      prerelease.push(BigInt(identifier))
+    }
+  }
+
+  return {
+    major: BigInt(majorText),
+    minor: BigInt(minorText),
+    patch: BigInt(patchText),
+    prerelease,
+  }
+}
+
+function comparePrereleaseIdentifier(
+  left: bigint | string | undefined,
+  right: bigint | string | undefined,
+): number {
+  if (left === right) return 0
+  if (left === undefined) return -1
+  if (right === undefined) return 1
+  // Numeric identifiers always have lower precedence than non-numeric identifiers.
+  if (typeof left === 'bigint' && typeof right === 'string') return -1
+  if (typeof left === 'string' && typeof right === 'bigint') return 1
+  return left > right ? 1 : -1
+}
+
+function comparePrerelease(left: (bigint | string)[], right: (bigint | string)[]): number {
+  if (left.length === 0 && right.length === 0) return 0
+  // A stable version always has higher precedence than a prerelease of the same core version.
+  if (left.length === 0) return 1
+  if (right.length === 0) return -1
+
+  const length = Math.max(left.length, right.length)
+  for (let index = 0; index < length; index++) {
+    const diff = comparePrereleaseIdentifier(left[index], right[index])
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function safeRealpath(filePath: string): string {
+  try {
+    return realpathSync(filePath)
+  } catch {
+    return filePath
+  }
+}
+
+function detectPackageManager(
+  resolvedPath: string,
+  env: Record<string, string | undefined>,
+): PackageManager {
+  if (resolvedPath.includes('/.pnpm/') || resolvedPath.includes('/pnpm/global/')) return 'pnpm'
+  if (resolvedPath.includes('/.bun/')) return 'bun'
+
+  const fromUserAgent = managerFromHint(env.npm_config_user_agent)
+  if (fromUserAgent !== undefined) return fromUserAgent
+
+  const fromExecpath = managerFromHint(env.npm_execpath)
+  if (fromExecpath !== undefined) return fromExecpath
+
+  return 'npm'
+}
+
+/** Matches pnpm or bun before npm because pnpm/bun user agents often include `npm/?`. */
+function managerFromHint(hint: string | undefined): PackageManager | undefined {
+  if (hint === undefined || hint === '') return undefined
+  const lower = hint.toLowerCase()
+  if (lower.includes('pnpm')) return 'pnpm'
+  if (lower.includes('bun')) return 'bun'
+  if (lower.includes('npm')) return 'npm'
+  return undefined
+}
+
+async function fetchReleases(
+  context: SelfUpdateContext,
+  userAgent: string,
+): Promise<GitHubRelease[]> {
+  const repository = context.repository ?? DEFAULT_REPOSITORY
+  const apiBase = (context.releaseApiUrl || DEFAULT_GITHUB_API_URL).replace(/\/+$/, '')
+  const apiOrigin = new URL(apiBase).origin
+  const releases: GitHubRelease[] = []
+  const visited = new Set<string>()
+
+  let url: string | undefined = `${apiBase}/repos/${repository}/releases?per_page=100`
+  let useToken = Boolean(context.githubToken)
+
+  while (url !== undefined) {
+    if (visited.has(url)) {
+      throw new PandaError('GITHUB_ERROR', 'GitHub returned a cyclic pagination URL.')
+    }
+    visited.add(url)
+
+    const page = await fetchReleasesPage(url, userAgent, context.githubToken, useToken)
+    useToken = page.usedToken
+    releases.push(...page.releases)
+    url = parseNextPageUrl(page.linkHeader, apiOrigin)
+  }
+
+  return releases
+}
+
+async function fetchReleasesPage(
+  url: string,
+  userAgent: string,
+  token: string | undefined,
+  useToken: boolean,
+): Promise<{ releases: GitHubRelease[]; linkHeader: string | null; usedToken: boolean }> {
+  let response = await sendGitHubRequest(url, userAgent, useToken ? token : undefined)
+  let usedToken = useToken
+
+  // The Pandabrew release repository is public: retry unauthenticated if the user's token cannot read it.
+  if (usedToken && (response.status === 401 || response.status === 403)) {
+    await response.body?.cancel().catch(() => {})
+    usedToken = false
+    response = await sendGitHubRequest(url, userAgent, undefined)
+  }
+
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    if (
+      response.status === 429 ||
+      (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0')
+    ) {
+      throw new PandaError('GITHUB_ERROR', "GitHub's rate limit is used up.", {
+        hint: 'Wait a few minutes and try again.',
+      })
+    }
+    throw new PandaError(
+      'GITHUB_ERROR',
+      `GitHub returned ${response.status} for Pandabrew releases.`,
+    )
+  }
+
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch (error) {
+    throw new PandaError('GITHUB_ERROR', 'GitHub returned invalid release metadata.', {
+      cause: error,
+    })
+  }
+  const parsed = ReleasesSchema.safeParse(body)
+  if (!parsed.success) {
+    throw new PandaError('GITHUB_ERROR', 'GitHub returned invalid release metadata.', {
+      cause: parsed.error,
+    })
+  }
+
+  return {
+    releases: parsed.data,
+    linkHeader: response.headers.get('link'),
+    usedToken,
+  }
+}
+
+async function sendGitHubRequest(
+  url: string,
+  userAgent: string,
+  token: string | undefined,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    accept: 'application/vnd.github+json',
+    'user-agent': userAgent,
+    'x-github-api-version': GITHUB_API_VERSION,
+  }
+  if (token !== undefined && token !== '') {
+    headers.authorization = `Bearer ${token}`
+  }
+
+  return fetch(url, {
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  }).catch((error: unknown) => {
+    throw unreachableError('GITHUB_ERROR', 'GitHub', error)
+  })
+}
+
+function parseNextPageUrl(linkHeader: string | null, apiOrigin: string): string | undefined {
+  if (linkHeader === null || linkHeader === '') return undefined
+  for (const part of linkHeader.split(',')) {
+    const match = /^<([^>]+)>\s*;\s*rel="next"(?:\s*;.*)?$/.exec(part.trim())
+    const rawUrl = match?.[1]
+    if (rawUrl === undefined) continue
+    let parsed: URL
+    try {
+      parsed = new URL(rawUrl)
+    } catch (error) {
+      throw new PandaError('GITHUB_ERROR', 'GitHub returned an invalid pagination URL.', {
+        cause: error,
+      })
+    }
+    if (parsed.origin !== apiOrigin) {
+      throw new PandaError('GITHUB_ERROR', 'GitHub returned an invalid pagination URL.')
+    }
+    return parsed.href
+  }
+  return undefined
+}
+
+function selectLatestRelease(
+  releases: GitHubRelease[],
+  currentVersion: string,
+  assetName: string,
+): { release: GitHubRelease; version: string; asset: ReleaseAsset } | undefined {
+  let selected: { release: GitHubRelease; version: string; asset: ReleaseAsset } | undefined
+  for (const release of releases) {
+    if (release.draft || release.prerelease || !release.published_at) continue
+    const version = parseStableReleaseTag(release.tag_name)
+    if (version === undefined || !isNewerVersion(version, currentVersion)) continue
+    const asset = release.assets.find((candidate) => candidate.name === assetName)
+    if (asset === undefined) continue
+    if (selected === undefined || isNewerVersion(version, selected.version)) {
+      selected = { release, version, asset }
+    }
+  }
+  return selected
+}
+
+function parseStableReleaseTag(tag: string): string | undefined {
+  const match = STABLE_RELEASE_TAG_PATTERN.exec(tag)
+  if (match === null) return undefined
+  return `${match[1]}.${match[2]}.${match[3]}`
+}
+
+async function assertWritableDir(executablePath: string): Promise<void> {
+  try {
+    await access(path.dirname(executablePath), fsConstants.W_OK)
+  } catch (error) {
+    throw new PandaError('SYSTEM_ERROR', `No permission to write ${executablePath}.`, {
+      hint: 'Update permissions or reinstall Pandabrew into a writable folder.',
+      cause: error,
+    })
+  }
+}
+
+async function resolveExpectedSha256(
+  release: GitHubRelease,
+  asset: ReleaseAsset,
+  userAgent: string,
+): Promise<string> {
+  const fromDigest =
+    typeof asset.digest === 'string' ? SHA256_DIGEST_PATTERN.exec(asset.digest)?.[1] : undefined
+  if (fromDigest !== undefined) return fromDigest.toLowerCase()
+
+  const sumsAsset = release.assets.find((candidate) => candidate.name === 'SHA256SUMS')
+  if (sumsAsset !== undefined) {
+    // Public release asset download: omit Authorization so redirected storage never rejects it.
+    const response = await fetch(sumsAsset.browser_download_url, {
+      headers: { 'user-agent': userAgent },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    }).catch((error: unknown) => {
+      throw unreachableError('GITHUB_ERROR', 'GitHub', error)
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      throw new PandaError(
+        'GITHUB_ERROR',
+        `Downloading SHA256SUMS failed with status ${response.status}.`,
+      )
+    }
+    const fromSums = parseSha256Sums(await response.text(), asset.name)
+    if (fromSums !== undefined) return fromSums
+  }
+
+  throw new PandaError(
+    'CHECKSUM_MISMATCH',
+    `Release ${release.tag_name} has no SHA-256 checksum for ${asset.name}.`,
+  )
+}
+
+function parseSha256Sums(content: string, assetName: string): string | undefined {
+  for (const line of content.split(/\r?\n/)) {
+    const match = SHA256SUMS_LINE_PATTERN.exec(line.trim())
+    if (match === null) continue
+    const [, hex, fileName] = match
+    if (hex !== undefined && fileName?.trim() === assetName) {
+      return hex.toLowerCase()
+    }
+  }
+  return undefined
+}
+
+async function downloadWithSha256(
+  url: string,
+  destination: string,
+  options: {
+    assetName: string
+    assetSize: number
+    userAgent: string
+    idleTimeoutMs: number | undefined
+    reporter: Reporter
+  },
+): Promise<string> {
+  const guard = createIdleGuard(clampIdleTimeout(options.idleTimeoutMs), 'download')
+  try {
+    const response = await fetch(url, {
+      headers: {
+        accept: 'application/octet-stream',
+        'user-agent': options.userAgent,
+      },
+      redirect: 'follow',
+      signal: guard.signal,
+    }).catch((error: unknown) => {
+      if (guard.timedOut()) throw guard.error()
+      throw unreachableError('GITHUB_ERROR', 'GitHub', error)
+    })
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      throw new PandaError('GITHUB_ERROR', `The download failed with status ${response.status}.`)
+    }
+    if (response.body === null) {
+      throw new PandaError('GITHUB_ERROR', 'The download has no content.')
+    }
+
+    guard.touch()
+    const totalBytes =
+      options.assetSize > 0
+        ? options.assetSize
+        : Number(response.headers.get('content-length')) || 0
+    const progress = options.reporter.progress(`Downloaded ${options.assetName}`, totalBytes)
+    const hash = createHash('sha256')
+    let received = 0
+    const meter = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        guard.touch()
+        hash.update(chunk)
+        received += chunk.length
+        progress.update(received)
+        done(null, chunk)
+      },
+    })
+
+    await pipeline(
+      Readable.fromWeb(response.body as unknown as NodeReadableStream),
+      meter,
+      createWriteStream(destination, { flags: 'wx' }),
+      { signal: guard.signal },
+    )
+    progress.finish()
+    return hash.digest('hex')
+  } catch (error) {
+    throw toDownloadError(guard, error)
+  } finally {
+    guard.dispose()
+  }
+}
+
+async function resolveExecutableMode(executablePath: string): Promise<number> {
+  try {
+    const info = await stat(executablePath)
+    return (info.mode & 0o777) | 0o100
+  } catch {
+    return 0o755
+  }
+}
+
+async function decompressFile(
+  source: string,
+  destination: string,
+  mode: number,
+  assetName: string,
+): Promise<void> {
+  try {
+    await pipeline(
+      createReadStream(source),
+      createGunzip(),
+      createWriteStream(destination, { flags: 'wx', mode }),
+    )
+    // Apply the exact mode after creation so a restrictive umask cannot strip execute bits.
+    await chmod(destination, mode)
+  } catch (error) {
+    throw new PandaError('SYSTEM_ERROR', `Could not unpack ${assetName}: ${errorMessage(error)}`, {
+      cause: error,
+    })
+  }
+}
+
+async function verifyStagedBinary(
+  stagedPath: string,
+  expectedVersion: string,
+  runExec: typeof exec,
+): Promise<void> {
+  const check = await runExec(stagedPath, ['--version'], { timeoutMs: VERSION_CHECK_TIMEOUT_MS })
+  const reported = check.stdout.trim()
+  if (check.code !== 0 || reported !== expectedVersion) {
+    const detail = reported || check.stderr.trim() || `exit code ${check.code}`
+    throw new PandaError(
+      'SYSTEM_ERROR',
+      `Downloaded binary reported version "${detail}", expected "${expectedVersion}".`,
+    )
+  }
+}
+
+function resolveNpmRegistryUrl(context: SelfUpdateContext): string {
+  const raw =
+    context.npmRegistryUrl ||
+    context.env?.PANDABREW_NPM_REGISTRY_URL ||
+    context.env?.npm_config_registry ||
+    DEFAULT_NPM_REGISTRY_URL
+  return raw.replace(/\/+$/, '')
+}
+
+async function fetchNpmLatest(
+  npmBase: string,
+  packageName: string,
+  userAgent: string,
+): Promise<string | undefined> {
+  const url = `${npmBase}/${encodeURIComponent(packageName)}`
+  const response = await fetch(url, {
+    headers: {
+      accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8',
+      'user-agent': userAgent,
+    },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  }).catch((error: unknown) => {
+    throw unreachableError('SYSTEM_ERROR', 'the npm registry', error)
+  })
+
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw new PandaError(
+      'SYSTEM_ERROR',
+      `The npm registry returned ${response.status} for ${packageName}.`,
+      { hint: 'Check the network connection and try again.' },
+    )
+  }
+
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch (error) {
+    throw new PandaError(
+      'SYSTEM_ERROR',
+      `The npm registry returned invalid metadata for ${packageName}.`,
+      { cause: error },
+    )
+  }
+  const parsed = NpmPackageSchema.safeParse(body)
+  if (!parsed.success) {
+    throw new PandaError(
+      'SYSTEM_ERROR',
+      `The npm registry returned invalid metadata for ${packageName}.`,
+      { cause: parsed.error },
+    )
+  }
+  return parsed.data['dist-tags']?.latest
+}
+
+function unreachableError(code: PandaErrorCode, target: string, error: unknown): PandaError {
+  const cause =
+    error instanceof Error && error.cause !== undefined
+      ? errorMessage(error.cause)
+      : errorMessage(error)
+  return new PandaError(code, `Could not reach ${target}: ${cause}`, {
+    hint: 'Check the network connection and try again.',
+    cause: error,
+  })
+}

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { Binary } from 'incur'
 import type { Cli } from 'incur'
 
 import { readConfig, requireRegistry } from '../core/config.ts'
@@ -17,6 +18,8 @@ import { GitHubClient } from '../features/registry/github.ts'
 import type { HostArch } from '../features/registry/manifest.ts'
 import { Registry } from '../features/registry/registry.ts'
 import { findToken } from '../features/registry/token.ts'
+import { detectInstallation } from '../features/self-update/self-update.ts'
+import type { SelfUpdateContext } from '../features/self-update/self-update.ts'
 
 /** The root CLI that every `register…` function adds its commands to. */
 export type PandaCli = Cli.Cli
@@ -125,6 +128,21 @@ function hostArch(): HostArch {
   }
 }
 
+function parseIdleTimeoutMs(env: Record<string, string | undefined>): number | undefined {
+  const raw = Number(env.PANDABREW_IDLE_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : undefined
+}
+
+function connectGitHubWithToken(runtime: Runtime, token: string): GitHubClient {
+  return new GitHubClient({
+    token,
+    apiUrl: runtime.env.PANDABREW_GITHUB_API_URL,
+    uploadsUrl: runtime.env.PANDABREW_GITHUB_UPLOADS_URL,
+    userAgent: `pandabrew/${VERSION}`,
+    idleTimeoutMs: parseIdleTimeoutMs(runtime.env),
+  })
+}
+
 /**
  * Creates the GitHub client with the user's token.
  *
@@ -134,15 +152,24 @@ function hostArch(): HostArch {
  */
 export async function connectGitHub(runtime: Runtime): Promise<GitHubClient> {
   const { token } = await findToken(runtime.env)
-  const rawTimeout = Number(runtime.env.PANDABREW_IDLE_TIMEOUT_MS)
-  const idleTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : undefined
-  return new GitHubClient({
-    token,
-    apiUrl: runtime.env.PANDABREW_GITHUB_API_URL,
-    uploadsUrl: runtime.env.PANDABREW_GITHUB_UPLOADS_URL,
-    userAgent: `pandabrew/${VERSION}`,
-    idleTimeoutMs,
-  })
+  return connectGitHubWithToken(runtime, token)
+}
+
+/**
+ * Opens the Registry together with the resolved GitHub token.
+ *
+ * Called by `openRegistry` and `panda upgrade` so `gh auth token` runs at most once per command.
+ *
+ * @param runtime - Read for the settings and the token.
+ * @returns The opened Registry and the resolved token string.
+ * @throws PandaError `NO_REGISTRY` when none is registered, `NO_TOKEN` when no token can be found.
+ */
+export async function openRegistryWithToken(
+  runtime: Runtime,
+): Promise<{ registry: Registry; token: string }> {
+  const repo = requireRegistry(await readConfig(runtime.paths))
+  const { token } = await findToken(runtime.env)
+  return { registry: new Registry(repo, connectGitHubWithToken(runtime, token)), token }
 }
 
 /**
@@ -153,8 +180,35 @@ export async function connectGitHub(runtime: Runtime): Promise<GitHubClient> {
  * @throws PandaError `NO_REGISTRY` when none is registered, `NO_TOKEN` when no token can be found.
  */
 export async function openRegistry(runtime: Runtime): Promise<Registry> {
-  const repo = requireRegistry(await readConfig(runtime.paths))
-  return new Registry(repo, await connectGitHub(runtime))
+  return (await openRegistryWithToken(runtime)).registry
+}
+
+/**
+ * Builds the context `updateSelf` uses to check for and install a newer Pandabrew.
+ *
+ * Reads `incur`'s embedded `Binary.target` at the CLI boundary so the self-update feature
+ * module stays free of `incur` imports (ADR 0002).
+ *
+ * @param runtime - The command's runtime, providing env overrides and the Reporter.
+ * @param token - Optional GitHub token reused from the Registry session.
+ * @returns Context ready to pass to `updateSelf`.
+ */
+export function selfUpdateContext(runtime: Runtime, token: string | undefined): SelfUpdateContext {
+  return {
+    currentVersion: VERSION,
+    install: detectInstallation({
+      binaryTarget: Binary.target,
+      execPath: process.execPath,
+      entryPath: process.argv[1],
+      env: runtime.env,
+    }),
+    reporter: runtime.reporter,
+    releaseApiUrl: runtime.env.PANDABREW_SELF_UPDATE_API_URL,
+    githubToken: token,
+    npmRegistryUrl: runtime.env.PANDABREW_NPM_REGISTRY_URL,
+    idleTimeoutMs: parseIdleTimeoutMs(runtime.env),
+    env: runtime.env,
+  }
 }
 
 /**
