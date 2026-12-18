@@ -11,9 +11,9 @@ import { parsePackageSpec } from '../features/registry/manifest.ts'
 import { updateSelf } from '../features/self-update/self-update.ts'
 import type { SelfUpdateOutcome } from '../features/self-update/self-update.ts'
 import {
-  findOptionalToken,
   installContext,
   localContext,
+  lookupToken,
   openRegistry,
   runCommand,
   selfUpdateContext,
@@ -116,17 +116,17 @@ export function registerPackageCommands(cli: PandaCli): void {
 }
 
 async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean }) {
-  const resolvedToken = await findOptionalToken(runtime)
-  const self = await updateSelf(selfUpdateContext(runtime, resolvedToken))
+  const tokenLookup = await lookupToken(runtime)
+  const self = await updateSelf(
+    selfUpdateContext(runtime, tokenLookup.ok ? tokenLookup.token : undefined),
+  )
 
   let rawOutcome: UpgradeOutcome
   try {
-    const registry = await openRegistry(runtime, resolvedToken)
+    const registry = await openRegistry(runtime, tokenLookup)
     rawOutcome = await upgradePackages(installContext(runtime, registry), [], forceOption)
   } catch (error) {
     if (!(error instanceof PandaError) || error.code === 'CANCELLED') throw error
-    // If Pandabrew neither updated nor failed to update, surface the Registry error directly.
-    if (self.status !== 'updated' && self.status !== 'failed') throw error
     warnSelfUpdateFailure(runtime, self)
     const hint = error.hint === undefined ? '' : ` ${error.hint}`
     runtime.reporter.warn(`Packages not upgraded: ${error.message}${hint}`)

@@ -795,7 +795,7 @@ async function startLocalServer(
 
 async function createUpdatableCli(
   world: World,
-  mode: 'succeed' | 'fail',
+  mode: 'succeed' | 'fail' | 'current',
 ): Promise<{
   command: { file: string; args: string[] }
   env: Record<string, string>
@@ -819,6 +819,11 @@ async function createUpdatableCli(
       if (mode === 'fail') {
         response.writeHead(500, { 'content-type': 'application/json' })
         response.end(JSON.stringify({ message: 'Internal Server Error' }))
+        return
+      }
+      if (mode === 'current') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify([]))
         return
       }
       if (request.url === '/repos/laststance/pandabrew/releases?per_page=100') {
@@ -873,7 +878,8 @@ async function createUpdatableCli(
 
   const root = await tempDir('e2e-npm-self-update')
   const entryScript = base.args[0] ?? ''
-  const packageDir = path.join(root, 'lib', 'node_modules', 'pandabrew')
+  const globalRoot = path.join(root, 'lib', 'node_modules')
+  const packageDir = path.join(globalRoot, 'pandabrew')
   const launcherDir = path.join(packageDir, 'dist')
   await mkdir(launcherDir, { recursive: true })
   const packageJsonPath = path.join(packageDir, 'package.json')
@@ -885,18 +891,30 @@ async function createUpdatableCli(
     { mode: 0o755 },
   )
 
-  const toolsDir = path.join(root, 'tools')
-  const npmCallsFile = path.join(root, 'npm-calls.txt')
-  const npmScript =
-    mode === 'succeed'
-      ? `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmCallsFile}'\nprintf '{"name":"pandabrew","version":"99.0.0"}\\n' > '${packageJsonPath}'\n`
-      : '#!/bin/sh\necho "npm ERR! EACCES permission denied" >&2\nexit 1\n'
-  await makeBin(toolsDir, 'npm', npmScript)
-
+  const latestVersion = mode === 'current' ? VERSION : '99.0.0'
   const npmOrigin = await startLocalServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ 'dist-tags': { latest: '99.0.0' } }))
+    response.end(JSON.stringify({ 'dist-tags': { latest: latestVersion } }))
   })
+
+  const toolsDir = path.join(root, 'tools')
+  const npmCallsFile = path.join(root, 'npm-calls.txt')
+  const npmDispatchHeader = [
+    '#!/bin/sh',
+    'if [ "$1" = "root" ] && [ "$2" = "-g" ]; then',
+    `  printf '%s\\n' '${globalRoot}'`,
+    '  exit 0',
+    'fi',
+    'if [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "registry" ]; then',
+    `  printf '%s\\n' '${npmOrigin}'`,
+    '  exit 0',
+    'fi',
+  ].join('\n')
+  const npmScript =
+    mode === 'fail'
+      ? `${npmDispatchHeader}\necho "npm ERR! EACCES permission denied" >&2\nexit 1\n`
+      : `${npmDispatchHeader}\nprintf '%s\\n' "$*" >> '${npmCallsFile}'\nprintf '{"name":"pandabrew","version":"99.0.0"}\\n' > '${packageJsonPath}'\n`
+  await makeBin(toolsDir, 'npm', npmScript)
 
   return {
     command: { file: base.file, args: [launcherPath] },
@@ -1220,4 +1238,87 @@ test('prints a Pandabrew skipped note and Installed Packages are up to date when
   expect(result.stdout).toContain('Pandabrew skipped: disabled by PANDABREW_NO_SELF_UPDATE')
   expect(result.stdout).toContain('Installed Packages are up to date')
   expect(result.stdout).not.toContain('Everything is up to date')
+})
+
+test('returns the consistent bare upgrade JSON shape on NO_REGISTRY when self is skipped or current', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+  const currentCli = await createUpdatableCli(world, 'current')
+
+  // Act
+  const skippedResult = await panda(world, ['upgrade', '--json'], {
+    env: { PANDABREW_NO_SELF_UPDATE: '1' },
+  })
+  const currentResult = await panda(world, ['upgrade', '--json'], {
+    command: currentCli.command,
+    env: currentCli.env,
+  })
+
+  // Assert
+  const expectedError = {
+    code: 'NO_REGISTRY',
+    message: 'No Registry is registered on this Mac.',
+    hint: 'Run `panda registry set <owner/repo>`, or `panda registry init <owner/repo>` to create one.',
+  }
+  expect(skippedResult.code).toBe(1)
+  expect(skippedResult.json()).toEqual({
+    self: {
+      status: 'skipped',
+      version: VERSION,
+      reason: 'disabled by PANDABREW_NO_SELF_UPDATE',
+    },
+    error: expectedError,
+    upgraded: [],
+    current: [],
+    skipped: [],
+    failed: [],
+  })
+  expect(currentResult.code).toBe(1)
+  expect(currentResult.json()).toEqual({
+    self: {
+      status: 'current',
+      method: currentCli.method,
+      version: VERSION,
+    },
+    error: expectedError,
+    upgraded: [],
+    current: [],
+    skipped: [],
+    failed: [],
+  })
+})
+
+test('keeps --update listed in panda --help and runs incur --update without touching installed Packages', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  await writeFile(bin, '#!/bin/sh\necho two\n')
+  await world.publish([bin], { version: '0.2.0' })
+
+  // Act
+  const help = await panda(world, ['--help'])
+
+  // Assert
+  expect(help.code).toBe(0)
+  expect(help.stdout).toContain('--update')
+
+  if (pandaCommand().kind === 'node') {
+    const toolsDir = await tempDir('e2e-incur-update')
+    const npmCallsFile = path.join(toolsDir, 'npm-calls.txt')
+    await makeBin(toolsDir, 'npm', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmCallsFile}'\n`)
+
+    const updated = await panda(world, ['--update'], {
+      env: {
+        PATH: `${toolsDir}:${world.paths.binDir}:/usr/bin:/bin`,
+        XDG_CACHE_HOME: path.join(toolsDir, 'cache'),
+      },
+    })
+
+    expect(updated.code).toBe(0)
+    expect(await readFile(npmCallsFile, 'utf8')).toBe('install --global pandabrew@latest\n')
+    expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe('one\n')
+  }
 })

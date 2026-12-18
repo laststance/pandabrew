@@ -5,7 +5,8 @@ import {
   createWriteStream,
   realpathSync,
 } from 'node:fs'
-import { access, chmod, open, readFile, rename, rm, stat } from 'node:fs/promises'
+import { access, chmod, lstat, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -32,9 +33,12 @@ const MAX_RELEASE_PAGES = 20
 const MAX_COMPRESSED_BINARY_BYTES = 256 * 1024 * 1024
 const MAX_DECOMPRESSED_BINARY_BYTES = 512 * 1024 * 1024
 const MAX_SHA256SUMS_BYTES = 1024 * 1024
+const MAX_METADATA_BYTES = 10 * 1024 * 1024
 const LOCK_WAIT_TIMEOUT_MS = 5_000
-const LOCK_STALE_MS = 5 * 60 * 1000
 const LOCK_UNREADABLE_GRACE_MS = 2_000
+const RECLAIM_LOCK_STALE_MS = 5_000
+const STALE_TEMP_MS = 24 * 60 * 60 * 1000
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
@@ -80,6 +84,7 @@ const PackageManifestSchema = z.object({
 
 const UpdateLockSchema = z.object({
   pid: z.number().int().positive(),
+  token: z.string().min(1),
   createdAt: z.number().finite(),
 })
 
@@ -149,6 +154,10 @@ export type SelfUpdateContext = {
   maxCompressedBytes?: number | undefined
   /** Maximum decompressed binary bytes allowed during unpack; defaults to 512 MiB. */
   maxDecompressedBytes?: number | undefined
+  /** Maximum metadata response bytes allowed from GitHub Releases or npm; defaults to 10 MiB. */
+  maxMetadataBytes?: number | undefined
+  /** Milliseconds to wait for an active update lock before timing out; defaults to 5s. */
+  lockWaitTimeoutMs?: number | undefined
   /** Command runner for binary validation and package-manager installs; replaced in tests. */
   runExec?: typeof exec | undefined
   /** Environment checked for opt-out and npm registry overrides. */
@@ -352,12 +361,18 @@ async function updateBinary(
   }
 
   await assertWritableDir(install.executablePath)
+  const execDir = path.dirname(install.executablePath)
+  const execBase = path.basename(install.executablePath)
+  await removeStaleSelfUpdateTemps(execDir, execBase)
+  assertSafeHttpUrl(
+    selected.asset.browser_download_url,
+    `Download URL for ${selected.asset.name}`,
+    'GITHUB_ERROR',
+  )
   const expectedSha256 = await resolveExpectedSha256(selected.release, selected.asset, userAgent)
 
   context.reporter.step(`Updating Pandabrew ${context.currentVersion} → ${selected.version}`)
   const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`
-  const execDir = path.dirname(install.executablePath)
-  const execBase = path.basename(install.executablePath)
   // Prefix with `.` so an uncatchable SIGKILL never leaves an executable matching `panda*` on PATH.
   const downloadPath = path.join(execDir, `.${execBase}.panda-dl-${suffix}`)
   const stagedPath = path.join(execDir, `.${execBase}.panda-new-${suffix}`)
@@ -365,6 +380,7 @@ async function updateBinary(
   const runExec = context.runExec ?? exec
   const maxCompressedBytes = context.maxCompressedBytes ?? MAX_COMPRESSED_BINARY_BYTES
   const maxDecompressedBytes = context.maxDecompressedBytes ?? MAX_DECOMPRESSED_BINARY_BYTES
+  const lockWaitTimeoutMs = context.lockWaitTimeoutMs ?? LOCK_WAIT_TIMEOUT_MS
 
   let committed: { status: 'updated' | 'current'; version: string }
   try {
@@ -393,15 +409,28 @@ async function updateBinary(
     await rm(downloadPath, { force: true })
 
     await verifyStagedBinary(stagedPath, selected.version, runExec)
-    committed = await withUpdateLock(lockPath, install.executablePath, async () => {
-      // Re-check the on-disk binary inside the lock so a slower updater never downgrades a concurrent win.
-      const onDiskVersion = await readOnDiskBinaryVersion(install.executablePath, runExec)
-      if (onDiskVersion !== undefined && !isNewerVersion(selected.version, onDiskVersion)) {
-        return { status: 'current', version: onDiskVersion }
-      }
-      await rename(stagedPath, install.executablePath)
-      return { status: 'updated', version: selected.version }
-    })
+    committed = await withUpdateLock(
+      lockPath,
+      install.executablePath,
+      lockWaitTimeoutMs,
+      async () => {
+        // Re-check the on-disk binary inside the lock so a slower updater never downgrades a concurrent win
+        // or overwrites a binary whose version cannot be verified.
+        const onDiskVersion = await readOnDiskBinaryVersion(install.executablePath, runExec)
+        if (onDiskVersion === undefined) {
+          throw new PandaError(
+            'SYSTEM_ERROR',
+            `Could not verify the current binary at ${install.executablePath} before replacing it.`,
+            { hint: 'Check that the file is Pandabrew and run `panda upgrade` again.' },
+          )
+        }
+        if (!isNewerVersion(selected.version, onDiskVersion)) {
+          return { status: 'current', version: onDiskVersion }
+        }
+        await rename(stagedPath, install.executablePath)
+        return { status: 'updated', version: selected.version }
+      },
+    )
   } finally {
     await rm(downloadPath, { force: true }).catch(() => {})
     await rm(stagedPath, { force: true }).catch(() => {})
@@ -426,23 +455,77 @@ async function updatePackageManager(
   context: SelfUpdateContext,
   install: Extract<SelfInstall, { kind: 'package-manager' }>,
 ): Promise<SelfUpdateOutcome> {
-  const npmBase = resolveNpmRegistryUrl(context)
+  const runExec = context.runExec ?? exec
+  const globalRoot = await resolvePackageManagerGlobalRoot(install.manager, context.env, runExec)
+  if (!matchesGlobalPackageRoot(install.packageJsonPath, globalRoot, install.packageName)) {
+    return {
+      status: 'skipped',
+      version: context.currentVersion,
+      reason: `not installed in the active ${install.manager} global folder (${globalRoot})`,
+    }
+  }
+
+  const npmBase = await resolveNpmRegistryUrl(context, install.manager, runExec)
+  assertSafeHttpUrl(npmBase, 'The npm registry URL', 'SYSTEM_ERROR')
   const userAgent = `pandabrew/${context.currentVersion}`
-  const latest = await fetchNpmLatest(npmBase, install.packageName, userAgent)
+  const maxMetadataBytes = context.maxMetadataBytes ?? MAX_METADATA_BYTES
+  const latest = await fetchNpmLatest(npmBase, install.packageName, userAgent, maxMetadataBytes)
   if (!isNewerVersion(latest, context.currentVersion)) {
     return { status: 'current', method: install.manager, version: context.currentVersion }
   }
 
+  const lockPath = packageManagerLockPath(install.packageJsonPath)
+  const lockWaitTimeoutMs = context.lockWaitTimeoutMs ?? LOCK_WAIT_TIMEOUT_MS
+  const committed = await withUpdateLock(
+    lockPath,
+    install.packageJsonPath,
+    lockWaitTimeoutMs,
+    async () => {
+      // Re-check package.json inside the lock so a concurrent update already at >= latest skips reinstall.
+      const onDiskVersion = await readOnDiskPackageVersion(install.packageJsonPath)
+      if (onDiskVersion !== undefined && !isNewerVersion(latest, onDiskVersion)) {
+        return { status: 'current' as const, version: onDiskVersion }
+      }
+      return runPackageManagerInstall({
+        context,
+        install,
+        latest,
+        npmBase,
+        runExec,
+      })
+    },
+  )
+
+  if (committed.status === 'current') {
+    return { status: 'current', method: install.manager, version: committed.version }
+  }
+
+  context.reporter.done(committed.target)
+  context.reporter.success(`Pandabrew updated to ${committed.version}`)
+  return {
+    status: 'updated',
+    method: install.manager,
+    previous: context.currentVersion,
+    version: committed.version,
+    target: committed.target,
+  }
+}
+
+async function runPackageManagerInstall(options: {
+  context: SelfUpdateContext
+  install: Extract<SelfInstall, { kind: 'package-manager' }>
+  latest: string
+  npmBase: string
+  runExec: typeof exec
+}): Promise<{ status: 'updated'; version: string; target: string }> {
+  const { context, install, latest, npmBase, runExec } = options
   const baseCommand = PACKAGE_MANAGER_COMMANDS[install.manager](install.packageName, latest)
-  const args =
-    npmBase === DEFAULT_NPM_REGISTRY_URL
-      ? baseCommand.args
-      : [...baseCommand.args, `--registry=${npmBase}`]
+  // Always pin --registry so metadata lookup and installation can never hit different registries.
+  const args = [...baseCommand.args, `--registry=${npmBase}`]
   const command = baseCommand.command
   const commandLine = `${command} ${args.join(' ')}`
   context.reporter.step(`Updating Pandabrew ${context.currentVersion} → ${latest}`)
 
-  const runExec = context.runExec ?? exec
   const result = await runExec(command, args, { timeoutMs: PACKAGE_MANAGER_TIMEOUT_MS })
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`
@@ -456,16 +539,7 @@ async function updatePackageManager(
     latest,
     commandLine,
   )
-
-  context.reporter.done(commandLine)
-  context.reporter.success(`Pandabrew updated to ${installedVersion}`)
-  return {
-    status: 'updated',
-    method: install.manager,
-    previous: context.currentVersion,
-    version: installedVersion,
-    target: commandLine,
-  }
+  return { status: 'updated', version: installedVersion, target: commandLine }
 }
 
 function parseSemver(version: string): ParsedSemver | undefined {
@@ -570,8 +644,9 @@ async function fetchReleases(
 ): Promise<GitHubRelease[]> {
   const repository = context.repository ?? DEFAULT_REPOSITORY
   const apiBase = (context.releaseApiUrl || DEFAULT_GITHUB_API_URL).replace(/\/+$/, '')
-  const apiOrigin = new URL(apiBase).origin
+  const apiOrigin = assertSafeHttpUrl(apiBase, 'Release API URL', 'GITHUB_ERROR').origin
   const trustedOrigin = context.trustedTokenOrigin ?? DEFAULT_GITHUB_API_ORIGIN
+  const maxMetadataBytes = context.maxMetadataBytes ?? MAX_METADATA_BYTES
   const releases: GitHubRelease[] = []
   const visited = new Set<string>()
 
@@ -588,7 +663,13 @@ async function fetchReleases(
     }
     visited.add(url)
 
-    const page = await fetchReleasesPage(url, userAgent, context.githubToken, useToken)
+    const page = await fetchReleasesPage({
+      url,
+      userAgent,
+      token: context.githubToken,
+      useToken,
+      maxMetadataBytes,
+    })
     useToken = page.usedToken
     releases.push(...page.releases)
     url = parseNextPageUrl(page.linkHeader, apiOrigin)
@@ -597,20 +678,25 @@ async function fetchReleases(
   return releases
 }
 
-async function fetchReleasesPage(
-  url: string,
-  userAgent: string,
-  token: string | undefined,
-  useToken: boolean,
-): Promise<{ releases: GitHubRelease[]; linkHeader: string | null; usedToken: boolean }> {
-  let response = await sendGitHubRequest(url, userAgent, useToken ? token : undefined)
-  let usedToken = useToken
+async function fetchReleasesPage(options: {
+  url: string
+  userAgent: string
+  token: string | undefined
+  useToken: boolean
+  maxMetadataBytes: number
+}): Promise<{ releases: GitHubRelease[]; linkHeader: string | null; usedToken: boolean }> {
+  let response = await sendGitHubRequest(
+    options.url,
+    options.userAgent,
+    options.useToken ? options.token : undefined,
+  )
+  let usedToken = options.useToken
 
   // The Pandabrew release repository is public: retry unauthenticated if the user's token cannot read it.
   if (usedToken && (response.status === 401 || response.status === 403)) {
     await response.body?.cancel().catch(() => {})
     usedToken = false
-    response = await sendGitHubRequest(url, userAgent, undefined)
+    response = await sendGitHubRequest(options.url, options.userAgent, undefined)
   }
 
   if (!response.ok) {
@@ -629,9 +715,15 @@ async function fetchReleasesPage(
     )
   }
 
+  const text = await readLimitedText(
+    response,
+    options.maxMetadataBytes,
+    'GitHub release metadata',
+    'GITHUB_ERROR',
+  )
   let body: unknown
   try {
-    body = await response.json()
+    body = JSON.parse(text)
   } catch (error) {
     throw new PandaError('GITHUB_ERROR', 'GitHub returned invalid release metadata.', {
       cause: error,
@@ -720,6 +812,40 @@ function parseStableReleaseTag(tag: string): string | undefined {
   return `${match[1]}.${match[2]}.${match[3]}`
 }
 
+function assertSafeHttpUrl(rawUrl: string, label: string, code: PandaErrorCode): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch (error) {
+    throw new PandaError(code, `${label} is not a valid URL.`, { cause: error })
+  }
+  if (parsed.protocol === 'https:') return parsed
+  // Allow plaintext HTTP only for local test servers bound to loopback.
+  if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return parsed
+  }
+  throw new PandaError(code, `${label} must use HTTPS (got ${parsed.protocol}).`)
+}
+
+async function removeStaleSelfUpdateTemps(
+  execDir: string,
+  execBase: string,
+  nowMs = Date.now(),
+): Promise<void> {
+  const entries = await readdir(execDir).catch(() => undefined)
+  if (entries === undefined) return
+  const dlPrefix = `.${execBase}.panda-dl-`
+  const stagedPrefix = `.${execBase}.panda-new-`
+  for (const name of entries) {
+    if (!name.startsWith(dlPrefix) && !name.startsWith(stagedPrefix)) continue
+    const entryPath = path.join(execDir, name)
+    const info = await lstat(entryPath).catch(() => undefined)
+    if (info !== undefined && info.isFile() && nowMs - info.mtimeMs > STALE_TEMP_MS) {
+      await rm(entryPath, { force: true }).catch(() => {})
+    }
+  }
+}
+
 async function assertWritableDir(executablePath: string): Promise<void> {
   try {
     await access(path.dirname(executablePath), fsConstants.W_OK)
@@ -745,6 +871,7 @@ async function resolveExpectedSha256(
     if (sumsAsset.size > MAX_SHA256SUMS_BYTES) {
       throw new PandaError('GITHUB_ERROR', 'SHA256SUMS exceeded its size limit.')
     }
+    assertSafeHttpUrl(sumsAsset.browser_download_url, 'SHA256SUMS download URL', 'GITHUB_ERROR')
     // Public release asset download: omit Authorization so redirected storage never rejects it.
     const response = await fetch(sumsAsset.browser_download_url, {
       headers: { 'user-agent': userAgent },
@@ -760,7 +887,7 @@ async function resolveExpectedSha256(
         `Downloading SHA256SUMS failed with status ${response.status}.`,
       )
     }
-    const text = await readLimitedText(response, MAX_SHA256SUMS_BYTES, 'SHA256SUMS')
+    const text = await readLimitedText(response, MAX_SHA256SUMS_BYTES, 'SHA256SUMS', 'GITHUB_ERROR')
     const fromSums = parseSha256Sums(text, asset.name)
     if (fromSums !== undefined) return fromSums
   }
@@ -787,11 +914,12 @@ async function readValidatedContentLength(
   response: Response,
   maxBytes: number,
   limitMessage: string,
+  code: PandaErrorCode,
 ): Promise<number> {
   const contentLength = Number(response.headers.get('content-length'))
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     await response.body?.cancel().catch(() => {})
-    throw new PandaError('GITHUB_ERROR', limitMessage)
+    throw new PandaError(code, limitMessage)
   }
   return Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0
 }
@@ -800,9 +928,10 @@ async function readLimitedText(
   response: Response,
   maxBytes: number,
   label: string,
+  code: PandaErrorCode,
 ): Promise<string> {
   const limitMessage = `${label} exceeded its size limit.`
-  await readValidatedContentLength(response, maxBytes, limitMessage)
+  await readValidatedContentLength(response, maxBytes, limitMessage, code)
   if (response.body === null) return ''
 
   const reader = response.body.getReader()
@@ -815,7 +944,7 @@ async function readLimitedText(
       received += value.byteLength
       if (received > maxBytes) {
         await reader.cancel().catch(() => {})
-        throw new PandaError('GITHUB_ERROR', limitMessage)
+        throw new PandaError(code, limitMessage)
       }
       chunks.push(value)
     }
@@ -837,6 +966,7 @@ async function downloadWithSha256(
     reporter: Reporter
   },
 ): Promise<string> {
+  assertSafeHttpUrl(url, `Download URL for ${options.assetName}`, 'GITHUB_ERROR')
   if (options.assetSize > options.maxCompressedBytes) {
     throw new PandaError(
       'GITHUB_ERROR',
@@ -874,6 +1004,7 @@ async function downloadWithSha256(
       response,
       maxBytes,
       `Download of ${options.assetName} exceeded its size limit.`,
+      'GITHUB_ERROR',
     )
 
     guard.touch()
@@ -990,18 +1121,20 @@ async function readOnDiskBinaryVersion(
 
 async function withUpdateLock<T>(
   lockPath: string,
-  executablePath: string,
+  targetPath: string,
+  timeoutMs: number,
   action: () => Promise<T>,
 ): Promise<T> {
-  await acquireUpdateLock(lockPath, executablePath)
+  const ownerToken = randomBytes(16).toString('hex')
+  await acquireUpdateLock(lockPath, targetPath, ownerToken, timeoutMs)
   try {
     return await action()
   } finally {
-    await rm(lockPath, { force: true }).catch(() => {})
+    await releaseLockFile(lockPath, ownerToken)
   }
 }
 
-async function tryCreateLockFile(lockPath: string): Promise<boolean> {
+async function tryCreateLockFile(lockPath: string, ownerToken: string): Promise<boolean> {
   let handle: Awaited<ReturnType<typeof open>>
   try {
     handle = await open(lockPath, 'wx')
@@ -1010,7 +1143,9 @@ async function tryCreateLockFile(lockPath: string): Promise<boolean> {
     throw error
   }
   try {
-    await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }))
+    await handle.writeFile(
+      JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() }),
+    )
   } catch (error) {
     await handle.close().catch(() => {})
     await rm(lockPath, { force: true }).catch(() => {})
@@ -1020,19 +1155,23 @@ async function tryCreateLockFile(lockPath: string): Promise<boolean> {
   return true
 }
 
-async function acquireUpdateLock(lockPath: string, executablePath: string): Promise<void> {
-  const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS
+async function acquireUpdateLock(
+  lockPath: string,
+  targetPath: string,
+  ownerToken: string,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
   let delayMs = 25
 
-  while (!(await tryCreateLockFile(lockPath))) {
-    if (await isLockStale(lockPath)) {
-      await rm(lockPath, { force: true }).catch(() => {})
+  while (!(await tryCreateLockFile(lockPath, ownerToken))) {
+    if ((await isLockStale(lockPath)) && (await reclaimStaleLock(lockPath))) {
       if (Date.now() < deadline) continue
     }
     if (Date.now() >= deadline) {
       throw new PandaError(
         'SYSTEM_ERROR',
-        `Timed out waiting for another Pandabrew update writing ${executablePath}.`,
+        `Timed out waiting for another Pandabrew update writing ${targetPath}.`,
         { hint: 'Wait a moment and run `panda upgrade` again.' },
       )
     }
@@ -1041,15 +1180,46 @@ async function acquireUpdateLock(lockPath: string, executablePath: string): Prom
   }
 }
 
+async function reclaimStaleLock(lockPath: string): Promise<boolean> {
+  const reclaimPath = `${lockPath}.reclaim`
+  const reclaimToken = randomBytes(16).toString('hex')
+  let acquired = await tryCreateLockFile(reclaimPath, reclaimToken)
+  if (!acquired && (await isReclaimLockStale(reclaimPath))) {
+    await rm(reclaimPath, { force: true }).catch(() => {})
+    acquired = await tryCreateLockFile(reclaimPath, reclaimToken)
+  }
+  if (!acquired) return false
+
+  try {
+    // Re-verify staleness inside the reclaim lock so two reclaimers never remove a fresh lock.
+    if (!(await isLockStale(lockPath))) return false
+    await rm(lockPath, { force: true }).catch(() => {})
+    return true
+  } finally {
+    await releaseLockFile(reclaimPath, reclaimToken)
+  }
+}
+
+async function isReclaimLockStale(reclaimPath: string): Promise<boolean> {
+  const stats = await stat(reclaimPath).catch(() => undefined)
+  if (stats === undefined) return false
+  if (Date.now() - stats.mtimeMs <= RECLAIM_LOCK_STALE_MS) return false
+  return isLockStale(reclaimPath)
+}
+
 async function isLockStale(lockPath: string): Promise<boolean> {
   const stats = await stat(lockPath).catch(() => undefined)
   if (stats === undefined) return false
 
   const ageMs = Date.now() - stats.mtimeMs
-  if (ageMs > LOCK_STALE_MS) return true
-
   const raw = await readFile(lockPath, 'utf8').catch(() => undefined)
-  if (raw === undefined) return false
+  if (raw === undefined) {
+    // If the file disappeared it is no longer stale; if it remains unreadable past grace, allow reclaim.
+    return (
+      (await stat(lockPath).catch(() => undefined)) !== undefined &&
+      ageMs > LOCK_UNREADABLE_GRACE_MS
+    )
+  }
 
   let parsedJson: unknown
   try {
@@ -1061,8 +1231,22 @@ async function isLockStale(lockPath: string): Promise<boolean> {
 
   const parsed = UpdateLockSchema.safeParse(parsedJson)
   if (!parsed.success) return ageMs > LOCK_UNREADABLE_GRACE_MS
-  if (Date.now() - parsed.data.createdAt > LOCK_STALE_MS) return true
+  // Never steal a lock while its owning PID is still alive.
   return !isProcessAlive(parsed.data.pid)
+}
+
+async function releaseLockFile(lockPath: string, ownerToken: string): Promise<void> {
+  const raw = await readFile(lockPath, 'utf8').catch(() => undefined)
+  if (raw === undefined) return
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(raw)
+  } catch {
+    return
+  }
+  const parsed = UpdateLockSchema.safeParse(parsedJson)
+  if (!parsed.success || parsed.data.token !== ownerToken) return
+  await rm(lockPath, { force: true }).catch(() => {})
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -1076,6 +1260,61 @@ function isProcessAlive(pid: number): boolean {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function packageManagerLockPath(packageJsonPath: string): string {
+  const hash = createHash('sha256').update(safeRealpath(packageJsonPath)).digest('hex').slice(0, 16)
+  // Keep lock outside node_modules so package-manager atomic folder swaps never remove or trip over it.
+  return path.join(os.tmpdir(), `pandabrew-self-update-${hash}.lock`)
+}
+
+async function resolvePackageManagerGlobalRoot(
+  manager: PackageManager,
+  env: Record<string, string | undefined> | undefined,
+  runExec: typeof exec,
+): Promise<string> {
+  if (manager === 'bun') {
+    const bunInstall = env?.BUN_INSTALL?.trim() || path.join(os.homedir(), '.bun')
+    return safeRealpath(path.join(bunInstall, 'install', 'global', 'node_modules'))
+  }
+  const result = await runExec(manager, ['root', '-g'], { timeoutMs: VERSION_CHECK_TIMEOUT_MS })
+  const root = result.stdout.trim()
+  if (result.code !== 0 || root === '') {
+    const detail = result.stderr.trim() || root || `exit code ${result.code}`
+    throw new PandaError(
+      'SYSTEM_ERROR',
+      `Could not determine the ${manager} global folder: ${detail}`,
+      { hint: `Check that \`${manager} root -g\` works and try again.` },
+    )
+  }
+  return safeRealpath(root)
+}
+
+function matchesGlobalPackageRoot(
+  packageJsonPath: string,
+  globalRoot: string,
+  packageName: string,
+): boolean {
+  const expectedPackageDir = path.join(globalRoot, packageName)
+  const expectedPackageJson = path.join(expectedPackageDir, 'package.json')
+  if (safeRealpath(packageJsonPath) === safeRealpath(expectedPackageJson)) return true
+  return (
+    path.basename(packageJsonPath) === 'package.json' &&
+    safeRealpath(path.dirname(packageJsonPath)) === safeRealpath(expectedPackageDir)
+  )
+}
+
+async function readOnDiskPackageVersion(packageJsonPath: string): Promise<string | undefined> {
+  const raw = await readFile(packageJsonPath, 'utf8').catch(() => undefined)
+  if (raw === undefined) return undefined
+  let json: unknown
+  try {
+    json = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  const parsed = PackageManifestSchema.safeParse(json)
+  return parsed.success ? parsed.data.version : undefined
 }
 
 async function verifyInstalledPackageVersion(
@@ -1127,19 +1366,37 @@ async function verifyInstalledPackageVersion(
   return installedVersion
 }
 
-function resolveNpmRegistryUrl(context: SelfUpdateContext): string {
-  const raw =
-    context.npmRegistryUrl ||
-    context.env?.PANDABREW_NPM_REGISTRY_URL ||
-    context.env?.npm_config_registry ||
-    DEFAULT_NPM_REGISTRY_URL
-  return raw.replace(/\/+$/, '')
+async function resolveNpmRegistryUrl(
+  context: SelfUpdateContext,
+  manager: PackageManager,
+  runExec: typeof exec,
+): Promise<string> {
+  const configured =
+    context.npmRegistryUrl?.trim() ||
+    context.env?.PANDABREW_NPM_REGISTRY_URL?.trim() ||
+    context.env?.npm_config_registry?.trim()
+  if (configured !== undefined && configured !== '') {
+    return configured.replace(/\/+$/, '')
+  }
+
+  if (manager === 'npm' || manager === 'pnpm') {
+    const result = await runExec(manager, ['config', 'get', 'registry'], {
+      timeoutMs: VERSION_CHECK_TIMEOUT_MS,
+    })
+    const fromConfig = result.stdout.trim()
+    if (result.code === 0 && /^https?:\/\//i.test(fromConfig)) {
+      return fromConfig.replace(/\/+$/, '')
+    }
+  }
+
+  return DEFAULT_NPM_REGISTRY_URL
 }
 
 async function fetchNpmLatest(
   npmBase: string,
   packageName: string,
   userAgent: string,
+  maxMetadataBytes: number,
 ): Promise<string> {
   const url = `${npmBase}/${encodeURIComponent(packageName)}`
   const response = await fetch(url, {
@@ -1161,9 +1418,15 @@ async function fetchNpmLatest(
     )
   }
 
+  const text = await readLimitedText(
+    response,
+    maxMetadataBytes,
+    `The npm registry metadata for ${packageName}`,
+    'SYSTEM_ERROR',
+  )
   let body: unknown
   try {
-    body = await response.json()
+    body = JSON.parse(text)
   } catch (error) {
     throw new PandaError(
       'SYSTEM_ERROR',

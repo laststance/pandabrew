@@ -24,6 +24,11 @@ import type { SelfUpdateContext } from '../features/self-update/self-update.ts'
 /** The root CLI that every `register…` function adds its commands to. */
 export type PandaCli = Cli.Cli
 
+/** Result of looking up a GitHub token once so bare `panda upgrade` never runs `gh auth token` twice. */
+export type TokenLookup = { ok: true; token: string } | { ok: false; error: PandaError }
+
+const PUBLIC_GITHUB_API_ORIGIN = 'https://api.github.com'
+
 /** The part of incur's command context that the shared helpers use. */
 export type CommandContext = {
   /** Standard output is not a terminal: an agent or a pipe reads it. */
@@ -156,20 +161,44 @@ export async function connectGitHub(runtime: Runtime): Promise<GitHubClient> {
 }
 
 /**
- * Looks up a GitHub token without failing when none is configured.
+ * Returns the GitHub token only when the configured Registry targets public GitHub.
+ *
+ * Prevents a GitHub Enterprise Server or local test-server token from being sent to
+ * `https://api.github.com` during Pandabrew self-updates.
+ *
+ * @param token - Optional token resolved for the Registry.
+ * @param registryApiUrl - Value of `PANDABREW_GITHUB_API_URL`, if set.
+ * @returns The token when `registryApiUrl` is unset/empty or has origin `https://api.github.com`, otherwise `undefined`.
+ */
+export function tokenForPublicGitHub(
+  token: string | undefined,
+  registryApiUrl: string | undefined,
+): string | undefined {
+  if (token === undefined || token === '') return undefined
+  const trimmed = registryApiUrl?.trim()
+  if (trimmed === undefined || trimmed === '') return token
+  try {
+    return new URL(trimmed).origin === PUBLIC_GITHUB_API_ORIGIN ? token : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Looks up a GitHub token without throwing when none is configured.
  *
  * Used by bare `panda upgrade` so Pandabrew self-updates can run before a Registry or token
- * is configured, while still letting `openRegistry` reuse the resolved token so `gh auth token`
- * runs at most once per command.
+ * is configured, while still letting `openRegistry` reuse either the resolved token or the
+ * `NO_TOKEN` failure so `gh auth token` runs at most once per command.
  *
  * @param runtime - Read for the token environment variables.
- * @returns The token string when found, or `undefined` when no token is configured.
+ * @returns `{ ok: true, token }` when found, or `{ ok: false, error }` on `NO_TOKEN`.
  */
-export async function findOptionalToken(runtime: Runtime): Promise<string | undefined> {
+export async function lookupToken(runtime: Runtime): Promise<TokenLookup> {
   try {
-    return (await findToken(runtime.env)).token
+    return { ok: true, token: (await findToken(runtime.env)).token }
   } catch (error) {
-    if (error instanceof PandaError && error.code === 'NO_TOKEN') return undefined
+    if (error instanceof PandaError && error.code === 'NO_TOKEN') return { ok: false, error }
     throw error
   }
 }
@@ -178,13 +207,20 @@ export async function findOptionalToken(runtime: Runtime): Promise<string | unde
  * Opens the Registry registered on this Mac.
  *
  * @param runtime - Read for the settings and the token.
- * @param preloadedToken - Token already looked up earlier in this command, avoiding duplicate `gh auth token` calls.
+ * @param tokenLookup - Token lookup already performed earlier in this command, avoiding duplicate `gh auth token` calls.
  * @returns The Registry.
  * @throws PandaError `NO_REGISTRY` when none is registered, `NO_TOKEN` when no token can be found.
  */
-export async function openRegistry(runtime: Runtime, preloadedToken?: string): Promise<Registry> {
+export async function openRegistry(runtime: Runtime, tokenLookup?: TokenLookup): Promise<Registry> {
   const repo = requireRegistry(await readConfig(runtime.paths))
-  const token = preloadedToken ?? (await findToken(runtime.env)).token
+  let token: string
+  if (tokenLookup === undefined) {
+    token = (await findToken(runtime.env)).token
+  } else if (tokenLookup.ok) {
+    token = tokenLookup.token
+  } else {
+    throw tokenLookup.error
+  }
   return new Registry(repo, connectGitHubWithToken(runtime, token))
 }
 
@@ -209,7 +245,7 @@ export function selfUpdateContext(runtime: Runtime, token: string | undefined): 
     }),
     reporter: runtime.reporter,
     releaseApiUrl: runtime.env.PANDABREW_SELF_UPDATE_API_URL,
-    githubToken: token,
+    githubToken: tokenForPublicGitHub(token, runtime.env.PANDABREW_GITHUB_API_URL),
     npmRegistryUrl: runtime.env.PANDABREW_NPM_REGISTRY_URL,
     idleTimeoutMs: parseIdleTimeoutMs(runtime.env),
     env: runtime.env,
