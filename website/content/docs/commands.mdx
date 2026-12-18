@@ -24,11 +24,11 @@ description: Every panda command, its arguments and its options.
 
 ## Installing
 
-| Command                                | What it does                                                                          |
-| -------------------------------------- | ------------------------------------------------------------------------------------- |
-| `panda install <package[@version]>...` | Install Packages                                                                      |
-| `panda upgrade [package...]`           | Move installed Packages to the Artifact published last; all of them without arguments |
-| `panda uninstall <package>...`         | Remove installed Packages. Aliases: `rm`, `remove`                                    |
+| Command                                | What it does                                                                                                              |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `panda install <package[@version]>...` | Install Packages                                                                                                          |
+| `panda upgrade [package...]`           | Update Pandabrew and move installed Packages to the Artifact published last; naming Packages upgrades only those Packages |
+| `panda uninstall <package>...`         | Remove installed Packages. Aliases: `rm`, `remove`                                                                        |
 
 Option: `--force`/`-f`. See [Installing](/docs/installing).
 
@@ -46,7 +46,7 @@ Option: `--force`/`-f`. See [Installing](/docs/installing).
 
 | Command                                        | What it does                                            |
 | ---------------------------------------------- | ------------------------------------------------------- |
-| `panda --update`                               | Update the CLI itself                                   |
+| `panda --update`                               | Update the CLI itself without upgrading Packages        |
 | `panda completions <bash\|fish\|nushell\|zsh>` | Print a shell completion script                         |
 | `panda skills add`                             | Install a skill that teaches coding agents the commands |
 | `panda skills list`                            | List the skills and which of them are installed         |
