@@ -8,6 +8,8 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { z } from 'zod'
 
 import { PandaError, errorMessage } from '../../core/errors.ts'
+import { clampIdleTimeout, createIdleGuard, toDownloadError } from '../../core/idle.ts'
+import type { IdleGuard } from '../../core/idle.ts'
 
 const DEFAULT_API_URL = 'https://api.github.com'
 const DEFAULT_UPLOADS_URL = 'https://uploads.github.com'
@@ -15,10 +17,6 @@ const DEFAULT_UPLOADS_URL = 'https://uploads.github.com'
 const API_VERSION = '2022-11-28'
 /** Requests that carry no file content give up after this long. */
 const REQUEST_TIMEOUT_MS = 30_000
-/** Transfers of file content give up after this long without any bytes moving. */
-const DEFAULT_IDLE_TIMEOUT_MS = 60_000
-/** Maximum delay Node.js `setTimeout` accepts without overflowing to 1ms. */
-const MAX_IDLE_TIMEOUT_MS = 2_147_483_647
 /** Bounds read-ahead on upload streams so stalls stop progress reporting promptly. */
 const UPLOAD_CHUNK_BYTES = 16 * 1024
 /** Errors produced from definitive HTTP 4xx refusals (never timeouts or 5xx). */
@@ -538,11 +536,7 @@ export class GitHubClient {
       return { size, sha256: hash.digest('hex') }
     } catch (error) {
       if (tempPath !== undefined) await rm(tempPath, { force: true }).catch(() => {})
-      if (guard.timedOut()) throw guard.error()
-      if (error instanceof PandaError) throw error
-      throw new PandaError('GITHUB_ERROR', `The download was interrupted: ${errorMessage(error)}`, {
-        cause: error,
-      })
+      throw toDownloadError(guard, error)
     } finally {
       guard.dispose()
     }
@@ -669,71 +663,6 @@ function unreachable(error: unknown): PandaError {
     hint: 'Check the network connection and try again.',
     cause: error,
   })
-}
-
-/** A watchdog that aborts a streaming transfer after `timeoutMs` without progress. */
-type IdleGuard = {
-  readonly signal: AbortSignal
-  /** Resets the idle countdown after bytes move or headers arrive. */
-  touch(): void
-  /** True once the watchdog itself aborted the transfer. */
-  timedOut(): boolean
-  /** The user-facing error explaining that the transfer stalled. */
-  error(): PandaError
-  /** Stops the timer so nothing keeps the event loop alive. */
-  dispose(): void
-}
-
-/**
- * Starts an idle-timeout watchdog for one upload or download transfer.
- *
- * Unlike `AbortSignal.timeout`, the timer resets every time `touch()` is called, so a
- * large Artifact on a slow connection finishes while a silently stalled socket aborts.
- *
- * @param timeoutMs - Maximum silent gap between chunks or response arrival.
- * @param operation - Shown in the timeout message.
- * @returns The watchdog controls; callers must call `dispose()` in a `finally` block.
- */
-function createIdleGuard(timeoutMs: number, operation: 'upload' | 'download'): IdleGuard {
-  const controller = new AbortController()
-  let expired = false
-  let disposed = false
-  const duration = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`
-  const stallError = new PandaError(
-    'GITHUB_ERROR',
-    `The ${operation} stalled with no progress for ${duration}.`,
-    { hint: 'Check the network connection and try again.' },
-  )
-
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const arm = (): void => {
-    if (expired || disposed) return
-    if (timer !== undefined) clearTimeout(timer)
-    timer = setTimeout(() => {
-      expired = true
-      controller.abort(stallError)
-    }, timeoutMs)
-  }
-  arm()
-
-  return {
-    signal: controller.signal,
-    touch: arm,
-    timedOut: () => expired,
-    error: () => stallError,
-    dispose() {
-      disposed = true
-      if (timer !== undefined) clearTimeout(timer)
-    },
-  }
-}
-
-/** Clamps an optional idle timeout into Node.js's safe positive 32-bit timer range. */
-function clampIdleTimeout(timeoutMs: number | undefined): number {
-  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return DEFAULT_IDLE_TIMEOUT_MS
-  }
-  return Math.min(Math.trunc(timeoutMs), MAX_IDLE_TIMEOUT_MS)
 }
 
 /** Reads a response body as UTF-8 while resetting the idle watchdog on each arriving chunk. */
