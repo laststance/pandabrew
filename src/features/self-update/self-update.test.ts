@@ -15,6 +15,7 @@ import {
 import http from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 
@@ -2298,7 +2299,7 @@ test('never treats an update lock owned by a live PID as stale even when older t
     version: '0.1.1',
     code: 'SYSTEM_ERROR',
     message: `Timed out waiting for another Pandabrew update writing ${binaryPath}.`,
-    hint: 'Wait a moment and run `panda upgrade` again.',
+    hint: `Wait a moment and run \`panda upgrade\` again, or remove ${lockPath} if no update is running.`,
   })
   expect(await readFile(lockPath, 'utf8')).toBe(lockPayload)
   expect(await readFile(binaryPath, 'utf8')).toBe(originalContent)
@@ -3158,4 +3159,336 @@ test('returns skipped instead of current when a newer stable Release lacks the b
     version: '0.1.1',
     reason: 'no darwin-arm64 binary published for 0.3.0',
   })
+})
+
+test('blocks redirects from an allowed origin to a remote plaintext HTTP URL and strips Authorization cross-origin', async () => {
+  // Arrange
+  const dir = await tempDir('binary-redirect-guard')
+  const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
+  let authOnRedirectTarget: string | undefined
+  const targetOrigin = await startServer((_request, response) => {
+    authOnRedirectTarget = _request.headers.authorization
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify([]))
+  })
+  const crossOriginRedirector = await startServer((_request, response) => {
+    response.writeHead(302, { location: `${targetOrigin}/releases` }).end()
+  })
+  const downgradeRedirector = await startServer((_request, response) => {
+    response.writeHead(302, { location: 'http://evil.example/releases' }).end()
+  })
+
+  // Act
+  const crossOriginOutcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: crossOriginRedirector,
+    trustedTokenOrigin: crossOriginRedirector,
+    githubToken: 'secret-token',
+  })
+  const downgradeOutcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: downgradeRedirector,
+  })
+
+  // Assert
+  expect(crossOriginOutcome).toEqual({ status: 'current', method: 'binary', version: '0.1.1' })
+  expect(authOnRedirectTarget).toBeUndefined()
+  expect(downgradeOutcome).toEqual({
+    status: 'failed',
+    method: 'binary',
+    version: '0.1.1',
+    code: 'GITHUB_ERROR',
+    message: 'Release API URL must use HTTPS (got http:).',
+    hint: undefined,
+  })
+})
+
+test('redacts registry credentials from self.target and error output while running package-manager commands from homedir', async () => {
+  // Arrange
+  const root = await tempDir('pm-redact-and-homedir')
+  const globalRoot = path.join(root, 'lib', 'node_modules')
+  const pkgDir = path.join(globalRoot, 'pandabrew')
+  await mkdir(pkgDir, { recursive: true })
+  const packageJsonPath = path.join(pkgDir, 'package.json')
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
+  const origin = await startServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ 'dist-tags': { latest: '0.2.0' } }))
+  })
+  const queryRegistry = `${origin}/registry?token=abc`
+  const userinfoUrl = new URL(`${origin}/registry?token=abc`)
+  userinfoUrl.username = 'alice'
+  userinfoUrl.password = 'secret'
+  const userinfoRegistry = userinfoUrl.href
+  const cwds: (string | undefined)[] = []
+  let failInstall = false
+  const runExec = async (
+    _command: string,
+    args: string[],
+    options?: { cwd?: string },
+  ): Promise<ExecResult> => {
+    cwds.push(options?.cwd)
+    if (args[0] === 'root' && args[1] === '-g') {
+      return { code: 0, stdout: `${globalRoot}\n`, stderr: '' }
+    }
+    if (failInstall) {
+      return { code: 1, stdout: '', stderr: `registry failure at ${queryRegistry}\n` }
+    }
+    await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.2.0' }))
+    return { code: 0, stdout: '', stderr: '' }
+  }
+
+  // Act
+  const updatedOutcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: {
+      kind: 'package-manager',
+      manager: 'npm',
+      packageName: 'pandabrew',
+      packageJsonPath,
+    },
+    reporter: silentReporter,
+    npmRegistryUrl: queryRegistry,
+    runExec,
+  })
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
+  failInstall = true
+  const failedOutcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: {
+      kind: 'package-manager',
+      manager: 'npm',
+      packageName: 'pandabrew',
+      packageJsonPath,
+    },
+    reporter: silentReporter,
+    npmRegistryUrl: queryRegistry,
+    runExec,
+  })
+  failInstall = false
+  const userinfoOutcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: {
+      kind: 'package-manager',
+      manager: 'npm',
+      packageName: 'pandabrew',
+      packageJsonPath,
+    },
+    reporter: silentReporter,
+    npmRegistryUrl: userinfoRegistry,
+    runExec,
+  })
+
+  // Assert
+  expect(updatedOutcome).toEqual({
+    status: 'updated',
+    method: 'npm',
+    previous: '0.1.1',
+    version: '0.2.0',
+    target: `npm install --global pandabrew@0.2.0 --registry=${origin}/registry`,
+  })
+  expect(failedOutcome).toEqual({
+    status: 'failed',
+    method: 'npm',
+    version: '0.1.1',
+    code: 'SYSTEM_ERROR',
+    message: `npm install --global pandabrew@0.2.0 --registry=${origin}/registry failed: registry failure at ${origin}/registry`,
+    hint: `Run \`npm install --global pandabrew@0.2.0 --registry=${origin}/registry\` yourself to see the full output.`,
+  })
+  expect(cwds.every((cwd) => cwd === os.homedir())).toBe(true)
+  const serializedUserinfo = JSON.stringify(userinfoOutcome)
+  expect(serializedUserinfo).not.toContain('alice')
+  expect(serializedUserinfo).not.toContain('secret')
+  expect(serializedUserinfo).not.toContain('token=abc')
+})
+
+test('handles GitHub 429 rate limits, cyclic pagination links, missing checksums, and corrupt gzip downloads cleanly', async () => {
+  // Arrange
+  const dir = await tempDir('binary-edge-errors')
+  const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
+  const rateLimitOrigin = await startServer((_request, response) => {
+    response.writeHead(429).end('rate limited')
+  })
+  const cyclicOrigin = await startServer((_request, response) => {
+    response.writeHead(200, {
+      'content-type': 'application/json',
+      link: `<${cyclicOrigin}/repos/laststance/pandabrew/releases?per_page=100>; rel="next"`,
+    })
+    response.end(JSON.stringify([]))
+  })
+  const noChecksumOrigin = await startServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(
+      JSON.stringify([
+        {
+          tag_name: 'v0.2.0',
+          draft: false,
+          prerelease: false,
+          published_at: '2026-01-02T00:00:00Z',
+          assets: [
+            {
+              name: 'panda-darwin-arm64.gz',
+              size: 10,
+              browser_download_url: `${noChecksumOrigin}/downloads/panda.gz`,
+            },
+          ],
+        },
+      ]),
+    )
+  })
+  const badGzipBytes = Buffer.from('not-a-gzip-stream')
+  const badGzipSha = createHash('sha256').update(badGzipBytes).digest('hex')
+  const badGzipOrigin = await startServer((request, response) => {
+    if (request.url === '/repos/laststance/pandabrew/releases?per_page=100') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(
+        JSON.stringify([
+          {
+            tag_name: 'v0.2.0',
+            draft: false,
+            prerelease: false,
+            published_at: '2026-01-02T00:00:00Z',
+            assets: [
+              {
+                name: 'panda-darwin-arm64.gz',
+                size: badGzipBytes.length,
+                browser_download_url: `${badGzipOrigin}/downloads/panda.gz`,
+                digest: `sha256:${badGzipSha}`,
+              },
+            ],
+          },
+        ]),
+      )
+      return
+    }
+    response.writeHead(200, { 'content-type': 'application/octet-stream' })
+    response.end(badGzipBytes)
+  })
+
+  // Act
+  const rateLimited = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: rateLimitOrigin,
+  })
+  const cyclic = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: cyclicOrigin,
+  })
+  const noChecksum = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: noChecksumOrigin,
+  })
+  const badGzip = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: badGzipOrigin,
+  })
+
+  // Assert
+  expect(rateLimited).toMatchObject({
+    status: 'failed',
+    code: 'GITHUB_ERROR',
+    message: "GitHub's rate limit is used up.",
+  })
+  expect(cyclic).toMatchObject({
+    status: 'failed',
+    code: 'GITHUB_ERROR',
+    message: 'GitHub returned a cyclic pagination URL.',
+  })
+  expect(noChecksum).toMatchObject({
+    status: 'failed',
+    code: 'CHECKSUM_MISMATCH',
+    message: 'Release v0.2.0 has no SHA-256 checksum for panda-darwin-arm64.gz.',
+  })
+  expect(badGzip).toMatchObject({
+    status: 'failed',
+    code: 'SYSTEM_ERROR',
+  })
+  expect(badGzip.status === 'failed' && badGzip.message).toContain(
+    'Could not unpack panda-darwin-arm64.gz',
+  )
+})
+
+test('reclaims a lock created before system boot even when its PID is alive, and aborts if destination changes during --version', async () => {
+  // Arrange
+  const dir = await tempDir('binary-reboot-and-recheck')
+  const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
+  const lockPath = path.join(dir, '.panda.panda-update-lock')
+  // Simulate a lock written before the last system reboot with a reused live PID.
+  await writeFile(
+    lockPath,
+    JSON.stringify({
+      pid: process.pid,
+      token: 'pre-reboot-owner',
+      createdAt: Date.now() - os.uptime() * 1000 - 60_000,
+    }),
+  )
+  const nextBinary = makeGzippedBinary('0.2.0')
+  const origin = await startServer((request, response) => {
+    if (request.url === '/repos/laststance/pandabrew/releases?per_page=100') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(
+        JSON.stringify([
+          {
+            tag_name: 'v0.2.0',
+            draft: false,
+            prerelease: false,
+            published_at: '2026-01-02T00:00:00Z',
+            assets: [
+              {
+                name: 'panda-darwin-arm64.gz',
+                size: nextBinary.gzipped.length,
+                browser_download_url: `${origin}/downloads/panda.gz`,
+                digest: `sha256:${nextBinary.sha256}`,
+              },
+            ],
+          },
+        ]),
+      )
+      return
+    }
+    response.writeHead(200, { 'content-type': 'application/octet-stream' })
+    response.end(nextBinary.gzipped)
+  })
+  const runExec = async (command: string): Promise<ExecResult> => {
+    if (command === binaryPath) {
+      // Simulate install.sh replacing binaryPath while `panda --version` runs.
+      await writeFile(binaryPath, '#!/bin/sh\necho "0.3.0" # replaced mid-version\n')
+      return { code: 0, stdout: '0.1.1\n', stderr: '' }
+    }
+    return { code: 0, stdout: '0.2.0\n', stderr: '' }
+  }
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: origin,
+    runExec,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'binary',
+    version: '0.1.1',
+    code: 'CONFLICT',
+    message: `${binaryPath} changed while Pandabrew was downloading.`,
+    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+  })
+  expect(await readFile(binaryPath, 'utf8')).toBe(
+    '#!/bin/sh\necho "0.3.0" # replaced mid-version\n',
+  )
 })

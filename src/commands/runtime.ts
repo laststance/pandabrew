@@ -168,13 +168,23 @@ export async function connectGitHub(runtime: Runtime): Promise<GitHubClient> {
  *
  * @param token - Optional token resolved for the Registry.
  * @param registryApiUrl - Value of `PANDABREW_GITHUB_API_URL`, if set.
- * @returns The token when `registryApiUrl` is unset/empty or has origin `https://api.github.com`, otherwise `undefined`.
+ * @param ghHost - Value of `GH_HOST`, if set.
+ * @returns The token when targeting public GitHub (`github.com` / `https://api.github.com`), otherwise `undefined`.
  */
 export function tokenForPublicGitHub(
   token: string | undefined,
   registryApiUrl: string | undefined,
+  ghHost?: string,
 ): string | undefined {
   if (token === undefined || token === '') return undefined
+  const trimmedHost = ghHost?.trim()
+  if (
+    trimmedHost !== undefined &&
+    trimmedHost !== '' &&
+    trimmedHost.toLowerCase() !== 'github.com'
+  ) {
+    return undefined
+  }
   const trimmed = registryApiUrl?.trim()
   if (trimmed === undefined || trimmed === '') return token
   try {
@@ -246,7 +256,11 @@ export function selfUpdateContext(runtime: Runtime, token: string | undefined): 
     }),
     reporter: runtime.reporter,
     releaseApiUrl: runtime.env.PANDABREW_SELF_UPDATE_API_URL,
-    githubToken: tokenForPublicGitHub(token, runtime.env.PANDABREW_GITHUB_API_URL),
+    githubToken: tokenForPublicGitHub(
+      token,
+      runtime.env.PANDABREW_GITHUB_API_URL,
+      runtime.env.GH_HOST,
+    ),
     npmRegistryUrl: runtime.env.PANDABREW_NPM_REGISTRY_URL,
     idleTimeoutMs: parseIdleTimeoutMs(runtime.env),
     env: runtime.env,

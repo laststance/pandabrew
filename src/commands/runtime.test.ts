@@ -31,10 +31,14 @@ test('forwards the GitHub token to self-update only when the Registry targets pu
   const publicRuntime = await makeRuntime({
     PANDABREW_GITHUB_API_URL: 'https://api.github.com/',
   })
+  const ghesHostRuntime = await makeRuntime({
+    GH_HOST: 'github.enterprise.example',
+  })
   const defaultRuntime = await makeRuntime({})
 
   // Act
   const ghesContext = selfUpdateContext(ghesRuntime, 'ghes-secret')
+  const ghesHostContext = selfUpdateContext(ghesHostRuntime, 'ghes-secret')
   const publicContext = selfUpdateContext(publicRuntime, 'public-secret')
   const defaultContext = selfUpdateContext(defaultRuntime, 'public-secret')
 
@@ -43,12 +47,15 @@ test('forwards the GitHub token to self-update only when the Registry targets pu
   expect(tokenForPublicGitHub('tok', '')).toBe('tok')
   expect(tokenForPublicGitHub('tok', 'https://api.github.com')).toBe('tok')
   expect(tokenForPublicGitHub('tok', 'https://api.github.com/')).toBe('tok')
+  expect(tokenForPublicGitHub('tok', undefined, 'github.com')).toBe('tok')
+  expect(tokenForPublicGitHub('tok', undefined, 'github.enterprise.example')).toBeUndefined()
   expect(tokenForPublicGitHub('tok', 'https://github.enterprise.example/api/v3')).toBeUndefined()
   expect(tokenForPublicGitHub('tok', 'http://127.0.0.1:4321')).toBeUndefined()
   expect(tokenForPublicGitHub('tok', 'not-a-valid-url')).toBeUndefined()
   expect(tokenForPublicGitHub('', undefined)).toBeUndefined()
   expect(tokenForPublicGitHub(undefined, undefined)).toBeUndefined()
   expect(ghesContext.githubToken).toBeUndefined()
+  expect(ghesHostContext.githubToken).toBeUndefined()
   expect(publicContext.githubToken).toBe('public-secret')
   expect(defaultContext.githubToken).toBe('public-secret')
 })

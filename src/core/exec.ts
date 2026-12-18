@@ -10,6 +10,24 @@ export type ExecResult = {
   stderr: string
 }
 
+const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP']
+
+function killProcessGroup(
+  child: ReturnType<typeof spawn>,
+  useProcessGroup: boolean,
+  signal: NodeJS.Signals,
+): void {
+  if (useProcessGroup && child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal)
+      return
+    } catch {
+      // Fall back to signaling the direct child if the group is already gone.
+    }
+  }
+  child.kill(signal)
+}
+
 /**
  * Runs a macOS system tool (`plutil`, `ps`, `osascript`, `xattr`, `gh`) and collects its output.
  *
@@ -42,25 +60,39 @@ export function exec(
     let stdout = ''
     let stderr = ''
     let settled = false
+    const signalHandlers: [NodeJS.Signals, () => void][] = []
+    const cleanupSignals = (): void => {
+      for (const [signal, handler] of signalHandlers) {
+        process.off(signal, handler)
+      }
+      signalHandlers.length = 0
+    }
     const finish = (result: ExecResult): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      cleanupSignals()
       resolve(result)
     }
+
+    // Forward termination signals to detached child groups so Ctrl-C never orphans mutators.
+    if (useProcessGroup) {
+      for (const signal of FORWARDED_SIGNALS) {
+        const handler = (): void => {
+          killProcessGroup(child, true, signal)
+          cleanupSignals()
+          process.kill(process.pid, signal)
+        }
+        signalHandlers.push([signal, handler])
+        process.on(signal, handler)
+      }
+    }
+
     const timer =
       options.timeoutMs === undefined
         ? undefined
         : setTimeout(() => {
-            if (useProcessGroup && child.pid !== undefined) {
-              try {
-                process.kill(-child.pid, 'SIGKILL')
-              } catch {
-                child.kill('SIGKILL')
-              }
-            } else {
-              child.kill('SIGKILL')
-            }
+            killProcessGroup(child, useProcessGroup, 'SIGKILL')
             // Destroy pipes so an orphaned descendant cannot keep stdio open past the timeout.
             child.stdout.destroy()
             child.stderr.destroy()

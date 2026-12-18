@@ -49,8 +49,10 @@ const MAX_SHA256SUMS_BYTES = 1024 * 1024
 const MAX_METADATA_BYTES = 10 * 1024 * 1024
 const LOCK_WAIT_TIMEOUT_MS = 5_000
 const LOCK_UNREADABLE_GRACE_MS = 2_000
-const RECLAIM_LOCK_STALE_MS = 5_000
+const MAX_REDIRECTS = 5
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const STALE_TEMP_MS = 24 * 60 * 60 * 1000
+const LOCK_MAX_AGE_MS = STALE_TEMP_MS
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 
 const SEMVER_PATTERN =
@@ -444,26 +446,17 @@ async function updateBinary(
     await rm(downloadPath, { force: true })
 
     await verifyStagedBinary(stagedPath, selected.version, runExec)
+    const stagedIdentity = await readFileIdentity(stagedPath)
+    if (stagedIdentity === undefined) {
+      throw new PandaError('SYSTEM_ERROR', `Staged binary disappeared before installation.`)
+    }
     committed = await withUpdateLock(
       lockPath,
       install.executablePath,
       lockWaitTimeoutMs,
       async (verifyLock) => {
         // Verify file identity before executing the destination binary so a replaced executable is never run.
-        const currentIdentity = await readFileIdentity(install.executablePath)
-        if (
-          currentIdentity === undefined ||
-          currentIdentity.dev !== initialIdentity.dev ||
-          currentIdentity.ino !== initialIdentity.ino ||
-          currentIdentity.size !== initialIdentity.size ||
-          currentIdentity.mtimeMs !== initialIdentity.mtimeMs
-        ) {
-          throw new PandaError(
-            'CONFLICT',
-            `${install.executablePath} changed while Pandabrew was downloading.`,
-            { hint: 'Run `panda upgrade` again to verify and update the current binary.' },
-          )
-        }
+        await assertDestinationUnchanged(install.executablePath, initialIdentity)
         // Re-verify the on-disk binary version inside the lock before replacing it.
         const onDiskVersion = await readOnDiskBinaryVersion(install.executablePath, runExec)
         if (onDiskVersion === undefined) {
@@ -475,6 +468,15 @@ async function updateBinary(
         }
         if (!isNewerVersion(selected.version, onDiskVersion)) {
           return { status: 'current', version: onDiskVersion }
+        }
+        // Recheck destination and staged file identities immediately before committing.
+        await assertDestinationUnchanged(install.executablePath, initialIdentity)
+        if (!sameFileIdentity(await readFileIdentity(stagedPath), stagedIdentity)) {
+          throw new PandaError(
+            'SYSTEM_ERROR',
+            'Staged Pandabrew binary changed after verification.',
+            { hint: 'Run `panda upgrade` again.' },
+          )
         }
         await verifyLock()
         await rename(stagedPath, install.executablePath)
@@ -593,12 +595,18 @@ async function runPackageManagerInstall(options: {
   // Always pin --registry so metadata lookup and installation can never hit different registries.
   const args = [...baseCommand.args, `--registry=${npmBase}`]
   const command = baseCommand.command
-  const commandLine = `${command} ${args.join(' ')}`
+  const displayArgs = [...baseCommand.args, `--registry=${redactUrlForDisplay(npmBase)}`]
+  const commandLine = `${command} ${displayArgs.join(' ')}`
   context.reporter.step(`Updating Pandabrew ${context.currentVersion} → ${latest}`)
 
-  const result = await runExec(command, args, { timeoutMs: PACKAGE_MANAGER_TIMEOUT_MS })
+  // Run in homedir so an untrusted project .npmrc, bunfig.toml, or pnpm-workspace.yaml in cwd cannot interfere.
+  const result = await runExec(command, args, {
+    cwd: os.homedir(),
+    timeoutMs: PACKAGE_MANAGER_TIMEOUT_MS,
+  })
   if (result.code !== 0) {
-    const detail = result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`
+    const rawDetail = result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`
+    const detail = sanitizeTextUrls(rawDetail)
     throw new PandaError('SYSTEM_ERROR', `${commandLine} failed: ${detail}`, {
       hint: `Run \`${commandLine}\` yourself to see the full output.`,
     })
@@ -874,11 +882,12 @@ async function sendGitHubRequest(
     headers.authorization = `Bearer ${token}`
   }
 
-  return fetch(url, {
+  return fetchWithSafeRedirects(url, {
     headers,
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  }).catch((error: unknown) => {
-    throw unreachableError('GITHUB_ERROR', 'GitHub', error)
+    label: 'Release API URL',
+    target: 'GitHub',
+    code: 'GITHUB_ERROR',
   })
 }
 
@@ -1013,13 +1022,104 @@ async function removeStaleMatchingFiles(
   }
 }
 
-async function readFileIdentity(
-  filePath: string,
-): Promise<{ dev: number; ino: number; size: number; mtimeMs: number } | undefined> {
+function redactUrlForDisplay(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl)
+    const pathname = parsed.pathname.replace(/\/+$/, '')
+    return `${parsed.origin}${pathname}`
+  } catch {
+    return rawUrl
+  }
+}
+
+function sanitizeTextUrls(text: string): string {
+  return text.replace(/https?:\/\/[^\s'"<>]+/gi, (match) => redactUrlForDisplay(match))
+}
+
+async function fetchWithSafeRedirects(
+  initialUrl: string,
+  options: {
+    headers: Record<string, string>
+    signal: AbortSignal
+    label: string
+    target: string
+    code: PandaErrorCode
+    onError?: (error: unknown) => never
+  },
+): Promise<Response> {
+  const initialOrigin = assertSafeHttpUrl(initialUrl, options.label, options.code).origin
+  let currentUrl = initialUrl
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const parsed = assertSafeHttpUrl(currentUrl, options.label, options.code)
+    const headers = { ...options.headers }
+    // Never forward Authorization across origins on a redirect hop.
+    if (parsed.origin !== initialOrigin) {
+      delete headers.authorization
+    }
+    const response = await fetch(currentUrl, {
+      headers,
+      redirect: 'manual',
+      signal: options.signal,
+    }).catch((error: unknown) => {
+      if (options.onError !== undefined) options.onError(error)
+      throw unreachableError(options.code, options.target, error)
+    })
+
+    if (!REDIRECT_STATUSES.has(response.status)) return response
+
+    const location = response.headers.get('location')
+    await response.body?.cancel().catch(() => {})
+    if (location === null || location === '') {
+      throw new PandaError(options.code, `${options.label} redirected without a Location header.`)
+    }
+    if (hop === MAX_REDIRECTS) {
+      throw new PandaError(options.code, `${options.label} redirected too many times.`)
+    }
+    try {
+      currentUrl = new URL(location, currentUrl).href
+    } catch (error) {
+      throw new PandaError(options.code, `${options.label} returned an invalid redirect URL.`, {
+        cause: error,
+      })
+    }
+  }
+
+  throw new PandaError(options.code, `${options.label} redirected too many times.`)
+}
+
+type FileIdentity = { dev: number; ino: number; size: number; mtimeMs: number }
+
+async function readFileIdentity(filePath: string): Promise<FileIdentity | undefined> {
   const info = await stat(filePath).catch(() => undefined)
   return info === undefined
     ? undefined
     : { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs }
+}
+
+function sameFileIdentity(
+  left: FileIdentity | undefined,
+  right: FileIdentity | undefined,
+): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs
+  )
+}
+
+async function assertDestinationUnchanged(
+  executablePath: string,
+  initialIdentity: FileIdentity,
+): Promise<void> {
+  if (!sameFileIdentity(await readFileIdentity(executablePath), initialIdentity)) {
+    throw new PandaError('CONFLICT', `${executablePath} changed while Pandabrew was downloading.`, {
+      hint: 'Run `panda upgrade` again to verify and update the current binary.',
+    })
+  }
 }
 
 async function assertWritableDir(executablePath: string): Promise<void> {
@@ -1048,13 +1148,13 @@ async function resolveExpectedSha256(
       throw new PandaError('GITHUB_ERROR', 'SHA256SUMS exceeded its size limit.')
     }
     assertSafeHttpUrl(sumsAsset.browser_download_url, 'SHA256SUMS download URL', 'GITHUB_ERROR')
-    // Public release asset download: omit Authorization so redirected storage never rejects it.
-    const response = await fetch(sumsAsset.browser_download_url, {
+    // Public release asset download: validate every redirect hop and omit Authorization.
+    const response = await fetchWithSafeRedirects(sumsAsset.browser_download_url, {
       headers: { 'user-agent': userAgent },
-      redirect: 'follow',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    }).catch((error: unknown) => {
-      throw unreachableError('GITHUB_ERROR', 'GitHub', error)
+      label: 'SHA256SUMS download URL',
+      target: 'GitHub',
+      code: 'GITHUB_ERROR',
     })
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
@@ -1124,6 +1224,9 @@ async function readLimitedText(
       }
       chunks.push(value)
     }
+  } catch (error) {
+    if (error instanceof PandaError) throw error
+    throw unreachableError(code, label, error)
   } finally {
     reader.releaseLock()
   }
@@ -1156,16 +1259,19 @@ async function downloadWithSha256(
 
   const guard = createIdleGuard(clampIdleTimeout(options.idleTimeoutMs), 'download')
   try {
-    const response = await fetch(url, {
+    const response = await fetchWithSafeRedirects(url, {
       headers: {
         accept: 'application/octet-stream',
         'user-agent': options.userAgent,
       },
-      redirect: 'follow',
       signal: guard.signal,
-    }).catch((error: unknown) => {
-      if (guard.timedOut()) throw guard.error()
-      throw unreachableError('GITHUB_ERROR', 'GitHub', error)
+      label: `Download URL for ${options.assetName}`,
+      target: 'GitHub',
+      code: 'GITHUB_ERROR',
+      onError: (error) => {
+        if (guard.timedOut()) throw guard.error()
+        throw unreachableError('GITHUB_ERROR', 'GitHub', error)
+      },
     })
 
     if (!response.ok) {
@@ -1353,7 +1459,9 @@ async function acquireUpdateLock(
       throw new PandaError(
         'SYSTEM_ERROR',
         `Timed out waiting for another Pandabrew update writing ${targetPath}.`,
-        { hint: 'Wait a moment and run `panda upgrade` again.' },
+        {
+          hint: `Wait a moment and run \`panda upgrade\` again, or remove ${lockPath} if no update is running.`,
+        },
       )
     }
     await sleep(Math.min(delayMs, Math.max(1, deadline - Date.now())))
@@ -1401,10 +1509,13 @@ async function reclaimStaleLock(
 async function inspectStaleReclaimLock(
   reclaimPath: string,
 ): Promise<{ dev: number; ino: number } | undefined> {
-  const stats = await stat(reclaimPath).catch(() => undefined)
-  if (stats === undefined) return undefined
-  if (Date.now() - stats.mtimeMs <= RECLAIM_LOCK_STALE_MS) return undefined
   return inspectStaleLock(reclaimPath)
+}
+
+function isLockExpired(createdAt: number, nowMs = Date.now()): boolean {
+  const bootMs = nowMs - os.uptime() * 1000
+  // Reclaim locks created before the last reboot (PID reuse) or past the hard lock lifetime.
+  return createdAt < bootMs - 5_000 || nowMs - createdAt > LOCK_MAX_AGE_MS
 }
 
 async function inspectStaleLock(
@@ -1415,12 +1526,14 @@ async function inspectStaleLock(
   const identity = { dev: stats.dev, ino: stats.ino }
 
   const ageMs = Date.now() - stats.mtimeMs
-  const raw = await readFile(lockPath, 'utf8').catch(() => undefined)
-  if (raw === undefined) {
-    return (await stat(lockPath).catch(() => undefined)) !== undefined &&
-      ageMs > LOCK_UNREADABLE_GRACE_MS
-      ? identity
-      : undefined
+  let raw: string
+  try {
+    raw = await readFile(lockPath, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Never steal a lock we lack permission to inspect; another user's live updater may own it.
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT') return undefined
+    return ageMs > LOCK_UNREADABLE_GRACE_MS ? identity : undefined
   }
 
   let parsedJson: unknown
@@ -1432,6 +1545,7 @@ async function inspectStaleLock(
 
   const parsed = UpdateLockSchema.safeParse(parsedJson)
   if (!parsed.success) return ageMs > LOCK_UNREADABLE_GRACE_MS ? identity : undefined
+  if (isLockExpired(parsed.data.createdAt)) return identity
   // Never steal a lock while its owning PID is still alive.
   return isProcessAlive(parsed.data.pid) ? undefined : identity
 }
@@ -1494,7 +1608,11 @@ async function resolvePackageManagerGlobalRoot(
     const bunInstall = env?.BUN_INSTALL?.trim() || path.join(os.homedir(), '.bun')
     return safeRealpath(path.join(bunInstall, 'install', 'global', 'node_modules'))
   }
-  const result = await runExec(manager, ['root', '-g'], { timeoutMs: VERSION_CHECK_TIMEOUT_MS })
+  // Run in homedir so a project-local .npmrc in cwd never overrides the global prefix.
+  const result = await runExec(manager, ['root', '-g'], {
+    cwd: os.homedir(),
+    timeoutMs: VERSION_CHECK_TIMEOUT_MS,
+  })
   const root = result.stdout.trim()
   if (result.code !== 0 || root === '') {
     const detail = result.stderr.trim() || root || `exit code ${result.code}`
@@ -1619,7 +1737,43 @@ async function resolveNpmRegistryUrl(
     return fromConfig.replace(/\/+$/, '')
   }
 
+  if (manager === 'bun') {
+    const fromBunEnv = context.env?.BUN_CONFIG_REGISTRY?.trim()
+    if (fromBunEnv !== undefined && fromBunEnv !== '') {
+      return fromBunEnv.replace(/\/+$/, '')
+    }
+    const fromBunfig = await readBunfigRegistry(path.join(os.homedir(), '.bunfig.toml'))
+    if (fromBunfig !== undefined) return fromBunfig.replace(/\/+$/, '')
+  }
+
   return DEFAULT_NPM_REGISTRY_URL
+}
+
+function bunfigRegistryKey(section: string): string {
+  if (section === 'install') return 'registry'
+  if (section === 'install.registry') return 'url'
+  return ''
+}
+
+async function readBunfigRegistry(bunfigPath: string): Promise<string | undefined> {
+  const content = await readFile(bunfigPath, 'utf8').catch(() => undefined)
+  if (content === undefined) return undefined
+  let section = ''
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim()
+    if (line === '') continue
+    const sectionMatch = /^\[([^\]]+)\]$/.exec(line)
+    if (sectionMatch?.[1] !== undefined) {
+      section = sectionMatch[1].trim()
+      continue
+    }
+    const key = bunfigRegistryKey(section)
+    if (key === '') continue
+    const valueMatch = new RegExp(`^${key}\\s*=\\s*["']([^"']+)["']`).exec(line)
+    const candidate = valueMatch?.[1]?.trim()
+    if (candidate !== undefined && /^https?:\/\//i.test(candidate)) return candidate
+  }
+  return undefined
 }
 
 async function fetchNpmLatest(
@@ -1631,14 +1785,15 @@ async function fetchNpmLatest(
   runExec: typeof exec,
 ): Promise<string> {
   const url = `${npmBase}/${encodeURIComponent(packageName)}`
-  const response = await fetch(url, {
+  const response = await fetchWithSafeRedirects(url, {
     headers: {
       accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8',
       'user-agent': userAgent,
     },
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  }).catch((error: unknown) => {
-    throw unreachableError('SYSTEM_ERROR', 'the npm registry', error)
+    label: 'The npm registry URL',
+    target: 'the npm registry',
+    code: 'SYSTEM_ERROR',
   })
 
   if (!response.ok) {
@@ -1691,10 +1846,11 @@ async function fetchNpmLatest(
 }
 
 function unreachableError(code: PandaErrorCode, target: string, error: unknown): PandaError {
-  const cause =
+  const rawCause =
     error instanceof Error && error.cause !== undefined
       ? errorMessage(error.cause)
       : errorMessage(error)
+  const cause = sanitizeTextUrls(rawCause)
   return new PandaError(code, `Could not reach ${target}: ${cause}`, {
     hint: 'Check the network connection and try again.',
     cause: error,

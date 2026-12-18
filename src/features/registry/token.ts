@@ -10,13 +10,36 @@ export type FoundToken = {
   source: TokenSource
 }
 
+const PUBLIC_GITHUB_API_ORIGIN = 'https://api.github.com'
+
+function shouldPinPublicGitHubHost(env: Record<string, string | undefined>): boolean {
+  const ghHost = env.GH_HOST?.trim()
+  if (ghHost !== undefined && ghHost !== '') {
+    return ghHost.toLowerCase() === 'github.com'
+  }
+  const apiUrl = env.PANDABREW_GITHUB_API_URL?.trim()
+  if (apiUrl === undefined || apiUrl === '') return true
+  try {
+    return new URL(apiUrl).origin === PUBLIC_GITHUB_API_ORIGIN
+  } catch {
+    return false
+  }
+}
+
 /**
  * Asks the GitHub CLI for the token of its active account.
  *
+ * Pins `--hostname github.com` when targeting public GitHub so a GHES default host in `gh`
+ * cannot leak a corporate token into public GitHub API requests.
+ *
+ * @param env - Environment variables used to decide whether to pin `github.com`.
  * @returns The token, or `undefined` when `gh` is missing or not logged in.
  */
-async function ghAuthToken(): Promise<string | undefined> {
-  const result = await exec('gh', ['auth', 'token'], { timeoutMs: 10_000 })
+async function ghAuthToken(env: Record<string, string | undefined>): Promise<string | undefined> {
+  const args = shouldPinPublicGitHubHost(env)
+    ? ['auth', 'token', '--hostname', 'github.com']
+    : ['auth', 'token']
+  const result = await exec('gh', args, { timeoutMs: 10_000 })
   const token = result.stdout.trim()
   return result.code === 0 && token !== '' ? token : undefined
 }
@@ -40,7 +63,7 @@ async function ghAuthToken(): Promise<string | undefined> {
  */
 export async function findToken(
   env: Record<string, string | undefined>,
-  askGh: () => Promise<string | undefined> = ghAuthToken,
+  askGh: () => Promise<string | undefined> = () => ghAuthToken(env),
 ): Promise<FoundToken> {
   const variables = ['PANDABREW_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'] as const
   for (const source of variables) {

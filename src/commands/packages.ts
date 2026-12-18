@@ -143,6 +143,7 @@ async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean })
         : progress
     if (pandaError.code === 'CANCELLED') {
       warnSelfUpdateFailure(runtime, self)
+      reportUpgradeIssues(runtime, partial)
       const message = formatCancelMessage(self, partial, pandaError.message)
       runtime.reporter.warn(message)
       process.exitCode = 130
@@ -153,6 +154,7 @@ async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean })
       }
     }
     warnSelfUpdateFailure(runtime, self)
+    reportUpgradeIssues(runtime, partial)
     const hint = pandaError.hint === undefined ? '' : ` ${pandaError.hint}`
     runtime.reporter.warn(`Packages not upgraded: ${pandaError.message}${hint}`)
     process.exitCode = 1
