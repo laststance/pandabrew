@@ -9,12 +9,89 @@ import type { PandaCli } from './commands/runtime.ts'
 import { registerUnpublishCommand } from './commands/unpublish.ts'
 import { VERSION } from './core/version.ts'
 
+const BUILTIN_STOP_FLAGS = new Set([
+  '-h',
+  '--help',
+  '--update',
+  '--incur-update-check',
+  '--version',
+  '--schema',
+  '--llms',
+  '--llms-full',
+  '--mcp',
+])
+
+const VALUE_FLAGS = new Set(['--format', '--filter-output', '--token-limit', '--token-offset'])
+
+const BOOLEAN_FLAGS = new Set([
+  '-f',
+  '--force',
+  '--no-force',
+  '--json',
+  '--full-output',
+  '--token-count',
+])
+
+type ArgvTokenKind = 'stop' | 'value' | 'boolean' | 'positional'
+
+function isKnownInlineFlag(token: string): boolean {
+  const eq = token.indexOf('=')
+  if (eq === -1) return false
+  const name = token.slice(0, eq)
+  return VALUE_FLAGS.has(name) || BOOLEAN_FLAGS.has(name)
+}
+
+function classifyUpgradeToken(token: string): ArgvTokenKind {
+  if (BUILTIN_STOP_FLAGS.has(token)) return 'stop'
+  if (VALUE_FLAGS.has(token)) return 'value'
+  if (BOOLEAN_FLAGS.has(token) || isKnownInlineFlag(token)) return 'boolean'
+  return token.startsWith('-') ? 'stop' : 'positional'
+}
+
+/**
+ * Detects whether raw CLI arguments invoke `panda upgrade` with no Package names.
+ *
+ * Used by `createCli` to pass `update: false` to `incur` only for bare `panda upgrade` runs,
+ * preventing `incur` from printing a stale `panda --update` CTA after `panda upgrade` itself
+ * already checked or updated Pandabrew.
+ *
+ * @param argv - Command-line arguments after the executable and script path.
+ * @returns `true` only when the command will run bare `panda upgrade` (no Package arguments and no stop flags).
+ *
+ * @example
+ * ```ts
+ * isBareUpgradeInvocation(['upgrade', '-f']) // true
+ * isBareUpgradeInvocation(['upgrade', 'tableminus']) // false
+ * ```
+ */
+export function isBareUpgradeInvocation(argv: string[]): boolean {
+  const positionals: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]
+    if (token === undefined) continue
+    if (token === '--') {
+      positionals.push(...argv.slice(i + 1))
+      break
+    }
+    const kind = classifyUpgradeToken(token)
+    if (kind === 'stop') return false
+    if (kind === 'value') {
+      if (argv[i + 1] === undefined) return false
+      i++
+    } else if (kind === 'positional') {
+      positionals.push(token)
+    }
+  }
+  return positionals.length === 1 && positionals[0] === 'upgrade'
+}
+
 /**
  * Builds the `panda` command line: the root CLI and every command.
  *
  * `src/bin.ts` calls this once and serves it. Results are returned as data and shown
  * to agents only (`outputPolicy`); for a person each command prints its own summary.
  *
+ * @param argv - Raw arguments used to suppress incur's stale update banner on bare `panda upgrade`.
  * @returns The CLI, ready for `serve()`.
  *
  * @example
@@ -22,7 +99,10 @@ import { VERSION } from './core/version.ts'
  * await createCli().serve()
  * ```
  */
-export function createCli(): PandaCli {
+export function createCli(argv: string[] = process.argv.slice(2)): PandaCli {
+  const update = isBareUpgradeInvocation(argv)
+    ? false
+    : Binary.github({ repository: 'laststance/pandabrew' })
   const cli = Cli.create('panda', {
     aliases: ['pandabrew'],
     description:
@@ -34,8 +114,7 @@ export function createCli(): PandaCli {
     // A standalone binary is not an npm package at all: agents start this very file.
     ...(Binary.target === undefined ? {} : { mcp: { command: standaloneMcpCommand() } }),
     outputPolicy: 'agent-only',
-    // A standalone binary updates itself from GitHub Releases; an npm install is updated by its package manager.
-    update: Binary.github({ repository: 'laststance/pandabrew' }),
+    update,
     sync: {
       suggestions: [
         'Publish the app I just built with panda',

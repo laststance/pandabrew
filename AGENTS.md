@@ -16,7 +16,7 @@ Pandabrew is a macOS CLI (`panda`) that installs a user's own builds from a priv
 ## Layout
 
 - `src/bin.ts`, `src/cli.ts`, `src/commands/`: the command line. Only these import `incur` (ADR 0002).
-- `src/features/<feature>/`: `registry` (GitHub client, Manifest, token), `artifact` (archive, digest, Mach-O, Info.plist), `install` (install, upgrade, uninstall, Receipts, macOS side effects), `publish` (publish, unpublish). Features must run on Node.js and on Bun.
+- `src/features/<feature>/`: `registry` (GitHub client, Manifest, token), `artifact` (archive, digest, Mach-O, Info.plist), `install` (install, upgrade, uninstall, Receipts, macOS side effects), `publish` (publish, unpublish), `self-update` (updating Pandabrew during `panda upgrade`). Features must run on Node.js and on Bun.
 - `src/core/`: shared by every feature: errors, paths, settings, reporting, prompting.
 - `tests/`: use-case tests against a fake GitHub (`tests/support/fake-github.ts`) with real files in temporary folders, and end-to-end tests that spawn the CLI. Unit tests sit beside their module (`*.test.ts`).
 - `website/`: Next.js, Fumadocs, Tailwind, shadcn/ui. Docs are `website/content/docs/*.mdx`. `website/public/install.sh` is the install script and is attached to every release.

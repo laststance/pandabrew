@@ -44,7 +44,7 @@ Or with npm (Node.js 24 or later):
 npm install -g pandabrew
 ```
 
-Both give you `panda`; `pandabrew` is the same command under a longer name. The script puts a standalone binary into `~/.local/bin`; update it later with `panda --update`.
+Both give you `panda`; `pandabrew` is the same command under a longer name. The script puts a standalone binary into `~/.local/bin`; update it later with `panda upgrade` (or `panda --update` to update only Pandabrew).
 
 ## Quick start
 
@@ -67,16 +67,16 @@ panda upgrade                          # later, to get newer builds
 
 ## Commands
 
-| Command                                       | What it does                                            |
-| --------------------------------------------- | ------------------------------------------------------- |
-| `panda registry set\|init\|show`              | Choose the repository that is your Registry             |
-| `panda publish <path...>`                     | Publish Apps and Bins as a new Artifact                 |
-| `panda unpublish <package[@artifact]>...`     | Remove Packages or specific Artifacts from the Registry |
-| `panda install <package[@version]>...`        | Install Packages                                        |
-| `panda upgrade [package...]`                  | Move installed Packages to the build published last     |
-| `panda uninstall <package>...`                | Remove Packages; Apps go to the Trash                   |
-| `panda list` · `search` · `info` · `outdated` | Look at what is installed and what the Registry has     |
-| `panda doctor`                                | Check the token, the Registry and the install folders   |
+| Command                                       | What it does                                                             |
+| --------------------------------------------- | ------------------------------------------------------------------------ |
+| `panda registry set\|init\|show`              | Choose the repository that is your Registry                              |
+| `panda publish <path...>`                     | Publish Apps and Bins as a new Artifact                                  |
+| `panda unpublish <package[@artifact]>...`     | Remove Packages or specific Artifacts from the Registry                  |
+| `panda install <package[@version]>...`        | Install Packages                                                         |
+| `panda upgrade [package...]`                  | Update Pandabrew and move installed Packages to the build published last |
+| `panda uninstall <package>...`                | Remove Packages; Apps go to the Trash                                    |
+| `panda list` · `search` · `info` · `outdated` | Look at what is installed and what the Registry has                      |
+| `panda doctor`                                | Check the token, the Registry and the install folders                    |
 
 The [docs](https://pandabrew.laststance.io/docs) cover each of them.
 

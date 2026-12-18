@@ -167,12 +167,17 @@ export async function installPackage(
 export async function upgradePackages(
   context: InstallContext,
   names: string[],
-  options: ForceOption,
+  options: ForceOption & { progress?: UpgradeOutcome },
 ): Promise<UpgradeOutcome> {
   const receipts = await selectReceipts(context, names)
   const checks = await checkForUpdates(context, receipts)
 
-  const outcome: UpgradeOutcome = { upgraded: [], current: [], skipped: [], failed: [] }
+  const outcome: UpgradeOutcome = options.progress ?? {
+    upgraded: [],
+    current: [],
+    skipped: [],
+    failed: [],
+  }
   for (const check of checks) {
     if (check.unreadable !== undefined) {
       // Not a skip: the user has to do something (update Pandabrew), so the command must fail.

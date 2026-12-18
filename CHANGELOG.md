@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+Pandabrew updates itself during `panda upgrade` and can remove published Artifacts with `panda unpublish`.
+
+- `panda upgrade` now updates Pandabrew itself before upgrading installed Packages. Standalone binaries verify their SHA-256 checksum and replace themselves atomically; global npm, pnpm and Bun installs run the matching package manager. Set `PANDABREW_NO_SELF_UPDATE=1` to skip the self-update, or pass Package names (`panda upgrade <pkg>`) to upgrade only those Packages.
+- `panda unpublish` removes one Artifact (`<name>@<version>` or `<name>@<version>_<revision>`) or a whole Package from your Registry, updating or removing the Manifest before deleting Releases and git tags. Supports `--dry-run`, `--force` and `--json`.
+- Concurrent `panda publish` runs for the same Version now land on distinct Revisions instead of racing over the same Release tag or deleting an in-flight upload.
+- Uploads and downloads abort if a transfer stalls past the idle timeout (`PANDABREW_IDLE_TIMEOUT_MS`, default 60 seconds) instead of hanging indefinitely.
+- Updated the Pandabrew logo across the README and website, and brought the documentation up to date.
+
 ## 0.1.1
 
 The first release published from CI.

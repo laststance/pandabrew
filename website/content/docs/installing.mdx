@@ -22,11 +22,13 @@ It then writes a **Receipt**: the record that this Mac has that Artifact.
 
 ```sh
 panda outdated     # which installed Packages have a newer Artifact
-panda upgrade      # move all of them to it
+panda upgrade      # update Pandabrew and move every installed Package to the latest Artifact
 panda upgrade tableminus
 ```
 
-When one Package cannot be upgraded (its App is running and nobody can be asked, say), the others are upgraded all the same. The result lists it under `failed`, and the command exits with 1.
+Without arguments, `panda upgrade` checks for a newer version of Pandabrew first and updates it (the standalone binary from GitHub Releases, or a global install through npm, pnpm or Bun) before upgrading installed Packages. Pandabrew updates itself even when no Registry is registered yet or the Registry cannot be reached. Naming Packages upgrades only those Packages. Set `PANDABREW_NO_SELF_UPDATE=1` to skip updating Pandabrew during `panda upgrade`, or run `panda --update` to update only Pandabrew.
+
+When Pandabrew or one Package cannot be updated (its App is running and nobody can be asked, say), the other Packages are upgraded all the same. The result lists Pandabrew under `self`, any Registry error under `error`, and any failed Package under `failed`, and the command exits with 1.
 
 Upgrading follows whatever was published last, also back to an older Version.
 

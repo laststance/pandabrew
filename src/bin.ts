@@ -1,4 +1,5 @@
 #!/usr/bin/env node
 import { createCli } from './cli.ts'
 
-await createCli().serve()
+const argv = process.argv.slice(2)
+await createCli(argv).serve(argv)
