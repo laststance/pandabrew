@@ -1094,6 +1094,7 @@ test('runs the exact global install command with --registry for custom registrie
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(dir, 'locks'),
     runExec,
   })
   const pnpmResult = await updateSelf({
@@ -1106,6 +1107,7 @@ test('runs the exact global install command with --registry for custom registrie
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(dir, 'locks'),
     runExec,
   })
   const bunResult = await updateSelf({
@@ -1118,6 +1120,7 @@ test('runs the exact global install command with --registry for custom registrie
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(dir, 'locks'),
     env: { BUN_INSTALL: bunInstallDir },
     runExec,
   })
@@ -1195,6 +1198,7 @@ test('always passes --registry when updating from the default npm registry', asy
         packageJsonPath,
       },
       reporter: silentReporter,
+      locksDir: path.join(dir, 'locks'),
       runExec,
     })
   } finally {
@@ -1255,6 +1259,7 @@ test('uses npm or pnpm config get registry for both metadata lookup and install 
       packageJsonPath,
     },
     reporter: silentReporter,
+    locksDir: path.join(dir, 'locks'),
     runExec,
   })
 
@@ -1314,6 +1319,7 @@ test('fails with SYSTEM_ERROR when the package manager exits zero without updati
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(dir, 'locks'),
     runExec: makeNoopExec(staleRoot),
   })
   const missingOutcome = await updateSelf({
@@ -1326,6 +1332,7 @@ test('fails with SYSTEM_ERROR when the package manager exits zero without updati
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(dir, 'locks'),
     runExec: makeNoopExec(missingRoot, missingManifest),
   })
 
@@ -1457,6 +1464,7 @@ test('returns SYSTEM_ERROR with an actionable hint when the package manager exit
     },
     reporter: silentReporter,
     npmRegistryUrl: okOrigin,
+    locksDir: path.join(dir, 'locks'),
     runExec: failingExec,
   })
   const registryFailed = await updateSelf({
@@ -2074,6 +2082,7 @@ test('returns current without running install when a concurrent package-manager 
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(dir, 'locks'),
     runExec,
   })
 
@@ -2718,6 +2727,7 @@ test('aborts package-manager update when package.json is removed before acquirin
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(root, 'locks'),
     runExec,
   })
 
@@ -2768,6 +2778,7 @@ test('falls back to npm view when an authenticated npm mirror rejects unauthenti
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
+    locksDir: path.join(root, 'locks'),
     runExec,
   })
 
@@ -2784,4 +2795,153 @@ test('falls back to npm view when an authenticated npm mirror rejects unauthenti
     `npm view pandabrew dist-tags.latest --registry=${origin}`,
     `npm install --global pandabrew@0.2.0 --registry=${origin}`,
   ])
+})
+
+test('fails with SYSTEM_ERROR when npm or pnpm config get registry fails instead of falling back to registry.npmjs.org', async () => {
+  // Arrange
+  const root = await tempDir('pm-config-registry-fail')
+  const globalRoot = path.join(root, 'lib', 'node_modules')
+  const pkgDir = path.join(globalRoot, 'pandabrew')
+  await mkdir(pkgDir, { recursive: true })
+  const packageJsonPath = path.join(pkgDir, 'package.json')
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
+  const runExec = async (_command: string, args: string[]): Promise<ExecResult> => {
+    if (args[0] === 'root' && args[1] === '-g') {
+      return { code: 0, stdout: `${globalRoot}\n`, stderr: '' }
+    }
+    return { code: 1, stdout: '', stderr: 'broken .npmrc\n' }
+  }
+  const originalFetch = globalThis.fetch
+  let fetchCalls = 0
+  globalThis.fetch = (async () => {
+    fetchCalls++
+    throw new Error('fetch should not run when config get registry fails')
+  }) as typeof fetch
+
+  // Act
+  let outcome: Awaited<ReturnType<typeof updateSelf>>
+  try {
+    outcome = await updateSelf({
+      currentVersion: '0.1.1',
+      install: {
+        kind: 'package-manager',
+        manager: 'npm',
+        packageName: 'pandabrew',
+        packageJsonPath,
+      },
+      reporter: silentReporter,
+      locksDir: path.join(root, 'locks'),
+      runExec,
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  // Assert
+  expect(fetchCalls).toBe(0)
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'npm',
+    version: '0.1.1',
+    code: 'SYSTEM_ERROR',
+    message: 'Could not determine the npm registry: broken .npmrc',
+    hint: 'Check `npm config get registry` or set PANDABREW_NPM_REGISTRY_URL.',
+  })
+})
+
+test('refuses to replace a binary modified in place during release lookup', async () => {
+  // Arrange
+  const dir = await tempDir('binary-modified-during-fetch')
+  const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
+  const nextBinary = makeGzippedBinary('0.3.0')
+  const origin = await startServer((request, response) => {
+    if (request.url === '/repos/laststance/pandabrew/releases?per_page=100') {
+      // Rewrite the same inode in place while releases are being fetched.
+      void writeFile(binaryPath, '#!/bin/sh\necho "0.1.5" # rewritten in place\n').then(() => {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.3.0',
+              draft: false,
+              prerelease: false,
+              published_at: '2026-01-02T00:00:00Z',
+              assets: [
+                {
+                  name: 'panda-darwin-arm64.gz',
+                  size: nextBinary.gzipped.length,
+                  browser_download_url: `${origin}/downloads/panda.gz`,
+                  digest: `sha256:${nextBinary.sha256}`,
+                },
+              ],
+            },
+          ]),
+        )
+      })
+      return
+    }
+    response.writeHead(200, { 'content-type': 'application/octet-stream' })
+    response.end(nextBinary.gzipped)
+  })
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: origin,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'binary',
+    version: '0.1.1',
+    code: 'CONFLICT',
+    message: `${binaryPath} changed while Pandabrew was downloading.`,
+    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+  })
+  expect(await readFile(binaryPath, 'utf8')).toBe('#!/bin/sh\necho "0.1.5" # rewritten in place\n')
+})
+
+test('recognizes custom PNPM_HOME global installations', async () => {
+  // Arrange
+  const root = await tempDir('detect-custom-pnpm-home')
+  const pnpmHome = path.join(root, 'custom-tools')
+  const pnpmDist = path.join(
+    pnpmHome,
+    'global',
+    '5',
+    '.pnpm',
+    'pandabrew@0.1.1',
+    'node_modules',
+    'pandabrew',
+    'dist',
+  )
+  await mkdir(pnpmDist, { recursive: true })
+  const pnpmEntry = path.join(pnpmDist, 'bin.mjs')
+  await writeFile(pnpmEntry, '// entry\n')
+
+  // Act
+  const detected = detectInstallation({
+    binaryTarget: undefined,
+    execPath: process.execPath,
+    entryPath: pnpmEntry,
+    env: { PNPM_HOME: pnpmHome },
+  })
+
+  // Assert
+  expect(detected).toEqual({
+    kind: 'package-manager',
+    manager: 'pnpm',
+    packageName: 'pandabrew',
+    packageJsonPath: path.join(
+      pnpmHome,
+      'global',
+      '5',
+      'node_modules',
+      'pandabrew',
+      'package.json',
+    ),
+  })
 })

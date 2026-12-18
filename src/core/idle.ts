@@ -90,7 +90,7 @@ export function clampIdleTimeout(timeoutMs: number | undefined): number {
   if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return DEFAULT_IDLE_TIMEOUT_MS
   }
-  return Math.min(Math.trunc(timeoutMs), MAX_IDLE_TIMEOUT_MS)
+  return Math.min(Math.max(1, Math.trunc(timeoutMs)), MAX_IDLE_TIMEOUT_MS)
 }
 
 /**

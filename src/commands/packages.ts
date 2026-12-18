@@ -128,8 +128,11 @@ async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean })
   } catch (error) {
     if (!(error instanceof PandaError)) throw error
     if (error.code === 'CANCELLED') {
-      if (self.status !== 'updated') throw error
-      const message = `Cancelled: Pandabrew was updated to ${self.version}, and no Packages were changed.`
+      warnSelfUpdateFailure(runtime, self)
+      const message =
+        self.status === 'updated'
+          ? `Cancelled: Pandabrew was updated to ${self.version}; remaining Package upgrades stopped.`
+          : error.message
       runtime.reporter.warn(message)
       process.exitCode = 130
       return {

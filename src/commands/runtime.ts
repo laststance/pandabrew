@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import path from 'node:path'
 import { Binary } from 'incur'
 import type { Cli } from 'incur'
 
@@ -248,6 +249,7 @@ export function selfUpdateContext(runtime: Runtime, token: string | undefined): 
     releaseApiUrl: runtime.env.PANDABREW_SELF_UPDATE_API_URL,
     githubToken: tokenForPublicGitHub(token, runtime.env.PANDABREW_GITHUB_API_URL),
     npmRegistryUrl: runtime.env.PANDABREW_NPM_REGISTRY_URL,
+    locksDir: path.join(runtime.paths.home, 'locks'),
     idleTimeoutMs: parseIdleTimeoutMs(runtime.env),
     env: runtime.env,
   }

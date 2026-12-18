@@ -10,6 +10,7 @@ import {
   chmod,
   link,
   lstat,
+  mkdir,
   readdir,
   readFile,
   rename,
@@ -39,7 +40,7 @@ const DEFAULT_NPM_REGISTRY_URL = 'https://registry.npmjs.org'
 const GITHUB_API_VERSION = '2022-11-28'
 const REQUEST_TIMEOUT_MS = 30_000
 const VERSION_CHECK_TIMEOUT_MS = 10_000
-const PACKAGE_MANAGER_TIMEOUT_MS = 120_000
+const PACKAGE_MANAGER_TIMEOUT_MS = 300_000
 const MAX_RELEASE_PAGES = 20
 const MAX_COMPRESSED_BINARY_BYTES = 256 * 1024 * 1024
 const MAX_DECOMPRESSED_BINARY_BYTES = 512 * 1024 * 1024
@@ -159,6 +160,8 @@ export type SelfUpdateContext = {
   githubToken?: string | undefined
   /** Base URL of the npm registry; defaults to env overrides or `https://registry.npmjs.org`. */
   npmRegistryUrl?: string | undefined
+  /** Shared folder for package-manager update locks; defaults to `~/.pandabrew/locks`. */
+  locksDir?: string | undefined
   /** Milliseconds a binary download may sit idle with no bytes moving before aborting. */
   idleTimeoutMs?: number | undefined
   /** Maximum compressed binary bytes allowed during download; defaults to 256 MiB. */
@@ -368,6 +371,13 @@ async function updateBinary(
   context: SelfUpdateContext,
   install: Extract<SelfInstall, { kind: 'binary' }>,
 ): Promise<SelfUpdateOutcome> {
+  // Capture executable identity before any network request so a concurrent replacement during release lookup is detected.
+  const initialIdentity = await readFileIdentity(install.executablePath)
+  if (initialIdentity === undefined) {
+    throw new PandaError('SYSTEM_ERROR', `Could not inspect ${install.executablePath}.`, {
+      hint: 'Check that the Pandabrew binary exists and run `panda upgrade` again.',
+    })
+  }
   const userAgent = `pandabrew/${context.currentVersion}`
   const releases = await fetchReleases(context, userAgent)
   const assetName = `panda-${install.target}.gz`
@@ -377,7 +387,6 @@ async function updateBinary(
   }
 
   await assertWritableDir(install.executablePath)
-  const initialIdentity = await readFileIdentity(install.executablePath)
   const execDir = path.dirname(install.executablePath)
   const execBase = path.basename(install.executablePath)
   await removeStaleSelfUpdateTemps(execDir, execBase)
@@ -446,10 +455,11 @@ async function updateBinary(
         }
         const currentIdentity = await readFileIdentity(install.executablePath)
         if (
-          initialIdentity !== undefined &&
-          (currentIdentity === undefined ||
-            currentIdentity.dev !== initialIdentity.dev ||
-            currentIdentity.ino !== initialIdentity.ino)
+          currentIdentity === undefined ||
+          currentIdentity.dev !== initialIdentity.dev ||
+          currentIdentity.ino !== initialIdentity.ino ||
+          currentIdentity.size !== initialIdentity.size ||
+          currentIdentity.mtimeMs !== initialIdentity.mtimeMs
         ) {
           throw new PandaError(
             'CONFLICT',
@@ -512,8 +522,12 @@ async function updatePackageManager(
     return { status: 'current', method: install.manager, version: context.currentVersion }
   }
 
-  // Derive the lock from the stable global package path rather than a realpathed pnpm symlink.
-  const lockPath = packageManagerLockPath(path.join(globalRoot, install.packageName))
+  // Derive the lock from a stable Pandabrew-owned folder independent of TMPDIR and pnpm symlinks.
+  const lockPath = await packageManagerLockPath(
+    path.join(globalRoot, install.packageName),
+    context.locksDir,
+    context.env,
+  )
   const lockWaitTimeoutMs = context.lockWaitTimeoutMs ?? LOCK_WAIT_TIMEOUT_MS
   const committed = await withUpdateLock(
     lockPath,
@@ -663,7 +677,7 @@ function detectGlobalPackageManager(
   resolvedEntry: string,
   env: Record<string, string | undefined>,
 ): PackageManager | undefined {
-  if (resolvedEntry.includes('/pnpm/global/')) return 'pnpm'
+  if (resolvedEntry.includes('/pnpm/global/') || matchesPnpmHome(resolvedEntry, env)) return 'pnpm'
   if (resolvedEntry.includes('/.bun/install/global/') || matchesBunInstall(resolvedEntry, env)) {
     return 'bun'
   }
@@ -671,6 +685,17 @@ function detectGlobalPackageManager(
     return 'npm'
   }
   return undefined
+}
+
+function matchesPnpmHome(resolvedEntry: string, env: Record<string, string | undefined>): boolean {
+  const pnpmHome = env.PNPM_HOME?.trim()
+  if (pnpmHome === undefined || pnpmHome === '') return false
+  const resolvedHome = safeRealpath(pnpmHome).replace(/\/+$/, '')
+  return (
+    resolvedHome !== '' &&
+    resolvedEntry.startsWith(`${resolvedHome}/`) &&
+    (resolvedEntry.includes('/.pnpm/') || resolvedEntry.startsWith(`${resolvedHome}/global/`))
+  )
 }
 
 function matchesBunInstall(
@@ -918,9 +943,11 @@ async function removeStaleSelfUpdateTemps(
 
 async function readFileIdentity(
   filePath: string,
-): Promise<{ dev: number; ino: number } | undefined> {
+): Promise<{ dev: number; ino: number; size: number; mtimeMs: number } | undefined> {
   const info = await stat(filePath).catch(() => undefined)
-  return info === undefined ? undefined : { dev: info.dev, ino: info.ino }
+  return info === undefined
+    ? undefined
+    : { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs }
 }
 
 async function assertWritableDir(executablePath: string): Promise<void> {
@@ -1366,13 +1393,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function packageManagerLockPath(stablePackagePath: string): string {
+async function packageManagerLockPath(
+  stablePackagePath: string,
+  locksDir?: string,
+  env?: Record<string, string | undefined>,
+): Promise<string> {
+  const pandabrewHome = env?.PANDABREW_HOME?.trim()
+  const dir =
+    locksDir ||
+    (pandabrewHome
+      ? path.join(pandabrewHome, 'locks')
+      : path.join(os.homedir(), '.pandabrew', 'locks'))
+  await mkdir(dir, { recursive: true })
   const hash = createHash('sha256')
     .update(path.resolve(stablePackagePath))
     .digest('hex')
     .slice(0, 16)
-  // Keep lock outside node_modules so package-manager atomic folder swaps never remove or trip over it.
-  return path.join(os.tmpdir(), `pandabrew-self-update-${hash}.lock`)
+  // Keep lock in a shared folder outside node_modules and TMPDIR so all updaters synchronize on it.
+  return path.join(dir, `self-update-${hash}.lock`)
 }
 
 async function resolvePackageManagerGlobalRoot(
@@ -1493,9 +1531,15 @@ async function resolveNpmRegistryUrl(
       timeoutMs: VERSION_CHECK_TIMEOUT_MS,
     })
     const fromConfig = result.stdout.trim()
-    if (result.code === 0 && /^https?:\/\//i.test(fromConfig)) {
-      return fromConfig.replace(/\/+$/, '')
+    if (result.code !== 0 || !/^https?:\/\//i.test(fromConfig)) {
+      const detail = result.stderr.trim() || fromConfig || `exit code ${result.code}`
+      throw new PandaError(
+        'SYSTEM_ERROR',
+        `Could not determine the ${manager} registry: ${detail}`,
+        { hint: `Check \`${manager} config get registry\` or set PANDABREW_NPM_REGISTRY_URL.` },
+      )
     }
+    return fromConfig.replace(/\/+$/, '')
   }
 
   return DEFAULT_NPM_REGISTRY_URL
