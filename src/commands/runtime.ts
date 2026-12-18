@@ -156,31 +156,36 @@ export async function connectGitHub(runtime: Runtime): Promise<GitHubClient> {
 }
 
 /**
- * Opens the Registry together with the resolved GitHub token.
+ * Looks up a GitHub token without failing when none is configured.
  *
- * Called by `openRegistry` and `panda upgrade` so `gh auth token` runs at most once per command.
+ * Used by bare `panda upgrade` so Pandabrew self-updates can run before a Registry or token
+ * is configured, while still letting `openRegistry` reuse the resolved token so `gh auth token`
+ * runs at most once per command.
  *
- * @param runtime - Read for the settings and the token.
- * @returns The opened Registry and the resolved token string.
- * @throws PandaError `NO_REGISTRY` when none is registered, `NO_TOKEN` when no token can be found.
+ * @param runtime - Read for the token environment variables.
+ * @returns The token string when found, or `undefined` when no token is configured.
  */
-export async function openRegistryWithToken(
-  runtime: Runtime,
-): Promise<{ registry: Registry; token: string }> {
-  const repo = requireRegistry(await readConfig(runtime.paths))
-  const { token } = await findToken(runtime.env)
-  return { registry: new Registry(repo, connectGitHubWithToken(runtime, token)), token }
+export async function findOptionalToken(runtime: Runtime): Promise<string | undefined> {
+  try {
+    return (await findToken(runtime.env)).token
+  } catch (error) {
+    if (error instanceof PandaError && error.code === 'NO_TOKEN') return undefined
+    throw error
+  }
 }
 
 /**
  * Opens the Registry registered on this Mac.
  *
  * @param runtime - Read for the settings and the token.
+ * @param preloadedToken - Token already looked up earlier in this command, avoiding duplicate `gh auth token` calls.
  * @returns The Registry.
  * @throws PandaError `NO_REGISTRY` when none is registered, `NO_TOKEN` when no token can be found.
  */
-export async function openRegistry(runtime: Runtime): Promise<Registry> {
-  return (await openRegistryWithToken(runtime)).registry
+export async function openRegistry(runtime: Runtime, preloadedToken?: string): Promise<Registry> {
+  const repo = requireRegistry(await readConfig(runtime.paths))
+  const token = preloadedToken ?? (await findToken(runtime.env)).token
+  return new Registry(repo, connectGitHubWithToken(runtime, token))
 }
 
 /**

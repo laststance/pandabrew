@@ -1,5 +1,6 @@
 import { z } from 'incur'
 
+import { PandaError } from '../core/errors.ts'
 import { installPackage, uninstallPackage, upgradePackages } from '../features/install/install.ts'
 import type {
   InstallOutcome,
@@ -8,11 +9,12 @@ import type {
 } from '../features/install/install.ts'
 import { parsePackageSpec } from '../features/registry/manifest.ts'
 import { updateSelf } from '../features/self-update/self-update.ts'
+import type { SelfUpdateOutcome } from '../features/self-update/self-update.ts'
 import {
+  findOptionalToken,
   installContext,
   localContext,
   openRegistry,
-  openRegistryWithToken,
   runCommand,
   selfUpdateContext,
 } from './runtime.ts'
@@ -85,29 +87,7 @@ export function registerPackageCommands(cli: PandaCli): void {
           return outcome
         }
 
-        const { registry, token } = await openRegistryWithToken(runtime)
-        const self = await updateSelf(selfUpdateContext(runtime, token))
-        const rawOutcome = await upgradePackages(installContext(runtime, registry), [], forceOption)
-        const outcome: UpgradeOutcome =
-          self.status === 'updated'
-            ? {
-                ...rawOutcome,
-                failed: suggestRerunOnManifestError(rawOutcome.failed, self.version),
-              }
-            : rawOutcome
-        if (self.status === 'failed') {
-          const hint = self.hint === undefined ? '' : ` ${self.hint}`
-          runtime.reporter.warn(`Pandabrew not updated: ${self.message}${hint}`)
-        }
-        reportUpgradeIssues(runtime, outcome)
-        if (self.status === 'failed' || outcome.failed.length > 0) process.exitCode = 1
-        else if (
-          self.status !== 'updated' &&
-          outcome.upgraded.length === 0 &&
-          outcome.skipped.length === 0
-        )
-          runtime.reporter.success('Everything is up to date')
-        return { self, ...outcome }
+        return runBareUpgrade(runtime, forceOption)
       }),
   })
 
@@ -135,6 +115,69 @@ export function registerPackageCommands(cli: PandaCli): void {
   })
 }
 
+async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean }) {
+  const resolvedToken = await findOptionalToken(runtime)
+  const self = await updateSelf(selfUpdateContext(runtime, resolvedToken))
+
+  let rawOutcome: UpgradeOutcome
+  try {
+    const registry = await openRegistry(runtime, resolvedToken)
+    rawOutcome = await upgradePackages(installContext(runtime, registry), [], forceOption)
+  } catch (error) {
+    if (!(error instanceof PandaError) || error.code === 'CANCELLED') throw error
+    // If Pandabrew neither updated nor failed to update, surface the Registry error directly.
+    if (self.status !== 'updated' && self.status !== 'failed') throw error
+    warnSelfUpdateFailure(runtime, self)
+    const hint = error.hint === undefined ? '' : ` ${error.hint}`
+    runtime.reporter.warn(`Packages not upgraded: ${error.message}${hint}`)
+    process.exitCode = 1
+    return {
+      self,
+      error: { code: error.code, message: error.message, hint: error.hint },
+      upgraded: [],
+      current: [],
+      skipped: [],
+      failed: [],
+    }
+  }
+
+  const outcome: UpgradeOutcome =
+    self.status === 'updated'
+      ? {
+          ...rawOutcome,
+          failed: suggestRerunOnManifestError(rawOutcome.failed, self.version),
+        }
+      : rawOutcome
+  reportBareUpgradeSummary(runtime, self, outcome)
+  return { self, ...outcome }
+}
+
+function warnSelfUpdateFailure(runtime: Runtime, self: SelfUpdateOutcome): void {
+  if (self.status !== 'failed') return
+  const hint = self.hint === undefined ? '' : ` ${self.hint}`
+  runtime.reporter.warn(`Pandabrew not updated: ${self.message}${hint}`)
+}
+
+function reportBareUpgradeSummary(
+  runtime: Runtime,
+  self: SelfUpdateOutcome,
+  outcome: UpgradeOutcome,
+): void {
+  warnSelfUpdateFailure(runtime, self)
+  reportUpgradeIssues(runtime, outcome)
+  if (self.status === 'failed' || outcome.failed.length > 0) {
+    process.exitCode = 1
+    return
+  }
+  if (outcome.upgraded.length > 0 || outcome.skipped.length > 0) return
+  if (self.status === 'skipped') {
+    runtime.reporter.note(`Pandabrew skipped: ${self.reason}`)
+    runtime.reporter.success('Installed Packages are up to date')
+  } else if (self.status === 'current') {
+    runtime.reporter.success('Everything is up to date')
+  }
+}
+
 function reportUpgradeIssues(runtime: Runtime, outcome: UpgradeOutcome): void {
   for (const skipped of outcome.skipped)
     runtime.reporter.warn(`${skipped.name} skipped: ${skipped.reason}`)
@@ -149,7 +192,9 @@ function suggestRerunOnManifestError(
   updatedVersion: string,
 ): UpgradeOutcome['failed'] {
   return failed.map((entry) => {
-    if (entry.code !== 'INVALID_MANIFEST') return entry
+    if (entry.code !== 'INVALID_MANIFEST' || entry.hint?.includes('panda --update') !== true) {
+      return entry
+    }
     return {
       ...entry,
       hint: `Pandabrew was updated to ${updatedVersion}; run \`panda upgrade\` again to upgrade this Package.`,

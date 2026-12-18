@@ -802,6 +802,8 @@ async function createUpdatableCli(
   method: 'binary' | 'npm'
   expectedTarget: string
   npmCallsFile?: string
+  npmRegistryUrl?: string
+  packageJsonPath?: string
 }> {
   const base = pandaCommand()
   if (base.kind === 'binary') {
@@ -871,8 +873,11 @@ async function createUpdatableCli(
 
   const root = await tempDir('e2e-npm-self-update')
   const entryScript = base.args[0] ?? ''
-  const launcherDir = path.join(root, 'lib', 'node_modules', 'pandabrew', 'dist')
+  const packageDir = path.join(root, 'lib', 'node_modules', 'pandabrew')
+  const launcherDir = path.join(packageDir, 'dist')
   await mkdir(launcherDir, { recursive: true })
+  const packageJsonPath = path.join(packageDir, 'package.json')
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: VERSION }))
   const launcherPath = path.join(launcherDir, 'bin.mjs')
   await writeFile(
     launcherPath,
@@ -884,7 +889,7 @@ async function createUpdatableCli(
   const npmCallsFile = path.join(root, 'npm-calls.txt')
   const npmScript =
     mode === 'succeed'
-      ? `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmCallsFile}'\n`
+      ? `#!/bin/sh\nprintf '%s\\n' "$*" >> '${npmCallsFile}'\nprintf '{"name":"pandabrew","version":"99.0.0"}\\n' > '${packageJsonPath}'\n`
       : '#!/bin/sh\necho "npm ERR! EACCES permission denied" >&2\nexit 1\n'
   await makeBin(toolsDir, 'npm', npmScript)
 
@@ -901,8 +906,10 @@ async function createUpdatableCli(
       PATH: `${toolsDir}:${world.paths.binDir}:/usr/bin:/bin`,
     },
     method: 'npm',
-    expectedTarget: 'npm install --global pandabrew@99.0.0',
+    expectedTarget: `npm install --global pandabrew@99.0.0 --registry=${npmOrigin}`,
     npmCallsFile,
+    npmRegistryUrl: npmOrigin,
+    packageJsonPath,
   }
 }
 
@@ -998,7 +1005,9 @@ test('updates both Pandabrew and an outdated installed Package in a single bare 
   })
   expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe('two\n')
   if (cli.npmCallsFile !== undefined) {
-    expect(await readFile(cli.npmCallsFile, 'utf8')).toBe('install --global pandabrew@99.0.0\n')
+    expect(await readFile(cli.npmCallsFile, 'utf8')).toBe(
+      `install --global pandabrew@99.0.0 --registry=${cli.npmRegistryUrl}\n`,
+    )
   } else {
     expect((await exec(cli.expectedTarget, ['--version'])).stdout.trim()).toBe('99.0.0')
   }
@@ -1064,17 +1073,106 @@ test('prints Pandabrew update progress without claiming everything is up to date
   expect(result.stdout).not.toContain('Everything is up to date')
 })
 
-test('tells the user to rerun panda upgrade when Pandabrew just updated and a Package Manifest is unreadable', async () => {
+test('tells the user to rerun panda upgrade only for schema-incompatible Manifests and preserves malformed JSON hints', async () => {
   // Arrange
   const world = await withRegistry(await createWorld())
-  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
-  await world.publish([bin], { version: '0.1.0' })
-  await panda(world, ['install', 'hello'])
+  const helloBin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  const brokenBin = await makeBin(world.buildDir, 'broken', '#!/bin/sh\necho two\n')
+  await world.publish([helloBin], { version: '0.1.0' })
+  await world.publish([brokenBin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello', 'broken'])
   const manifest = JSON.parse(world.repo.files.get('packages/hello.json') ?? '') as {
     artifacts: Record<string, unknown>[]
   }
   manifest.artifacts.push({ ...manifest.artifacts[0], version: '0.2.0', arch: 'arm64e' })
   world.repo.files.set('packages/hello.json', JSON.stringify(manifest))
+  world.repo.files.set('packages/broken.json', '{not valid json')
+  const cli = await createUpdatableCli(world, 'succeed')
+
+  // Act
+  const result = await panda(world, ['upgrade', '--json'], {
+    command: cli.command,
+    env: cli.env,
+  })
+
+  // Assert
+  expect(result.code).toBe(1)
+  const payload = result.json() as {
+    self: unknown
+    upgraded: unknown[]
+    failed: { name: string; code: string; message: string; hint?: string | undefined }[]
+  }
+  expect(payload.self).toMatchObject({ status: 'updated', method: cli.method, version: '99.0.0' })
+  expect(payload.upgraded).toEqual([])
+  expect(payload.failed.find((entry) => entry.name === 'hello')).toMatchObject({
+    name: 'hello',
+    code: 'INVALID_MANIFEST',
+    hint: 'Pandabrew was updated to 99.0.0; run `panda upgrade` again to upgrade this Package.',
+  })
+  const brokenFailure = payload.failed.find((entry) => entry.name === 'broken')
+  expect(brokenFailure).toMatchObject({
+    name: 'broken',
+    code: 'INVALID_MANIFEST',
+    message: 'The Manifest of broken is not valid JSON.',
+  })
+  expect(brokenFailure?.hint).toBeUndefined()
+})
+
+test('still updates Pandabrew during bare panda upgrade when no Registry is configured and preserves self alongside NO_REGISTRY', async () => {
+  // Arrange
+  const world = await createWorld()
+  await mkdir(world.buildDir, { recursive: true })
+  const cli = await createUpdatableCli(world, 'succeed')
+
+  // Act
+  const result = await panda(world, ['upgrade', '--json'], {
+    command: cli.command,
+    env: cli.env,
+  })
+
+  // Assert
+  expect(result.code).toBe(1)
+  expect(result.json()).toEqual({
+    self: {
+      status: 'updated',
+      method: cli.method,
+      previous: VERSION,
+      version: '99.0.0',
+      target: cli.expectedTarget,
+    },
+    error: {
+      code: 'NO_REGISTRY',
+      message: 'No Registry is registered on this Mac.',
+      hint: 'Run `panda registry set <owner/repo>`, or `panda registry init <owner/repo>` to create one.',
+    },
+    upgraded: [],
+    current: [],
+    skipped: [],
+    failed: [],
+  })
+  if (cli.npmCallsFile !== undefined && cli.packageJsonPath !== undefined) {
+    expect(await readFile(cli.npmCallsFile, 'utf8')).toBe(
+      `install --global pandabrew@99.0.0 --registry=${cli.npmRegistryUrl}\n`,
+    )
+    expect(JSON.parse(await readFile(cli.packageJsonPath, 'utf8'))).toMatchObject({
+      version: '99.0.0',
+    })
+  } else {
+    expect((await exec(cli.expectedTarget, ['--version'])).stdout.trim()).toBe('99.0.0')
+  }
+})
+
+test('preserves self alongside GITHUB_ERROR when the Registry fails mid-check after Pandabrew updated', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  world.github.failNext(
+    { method: 'GET', path: /\/contents\/packages\/hello\.json$/ },
+    429,
+    'rate limit exceeded',
+  )
   const cli = await createUpdatableCli(world, 'succeed')
 
   // Act
@@ -1086,14 +1184,40 @@ test('tells the user to rerun panda upgrade when Pandabrew just updated and a Pa
   // Assert
   expect(result.code).toBe(1)
   expect(result.json()).toMatchObject({
-    self: { status: 'updated', method: cli.method, version: '99.0.0' },
+    self: {
+      status: 'updated',
+      method: cli.method,
+      previous: VERSION,
+      version: '99.0.0',
+      target: cli.expectedTarget,
+    },
+    error: {
+      code: 'GITHUB_ERROR',
+      message: "GitHub's rate limit is used up.",
+    },
     upgraded: [],
-    failed: [
-      {
-        name: 'hello',
-        code: 'INVALID_MANIFEST',
-        hint: 'Pandabrew was updated to 99.0.0; run `panda upgrade` again to upgrade this Package.',
-      },
-    ],
+    current: [],
+    skipped: [],
+    failed: [],
   })
+})
+
+test('prints a Pandabrew skipped note and Installed Packages are up to date when PANDABREW_NO_SELF_UPDATE=1', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+
+  // Act
+  const result = await panda(world, ['upgrade'], {
+    tty: true,
+    env: { PANDABREW_NO_SELF_UPDATE: '1' },
+  })
+
+  // Assert
+  expect(result.code).toBe(0)
+  expect(result.stdout).toContain('Pandabrew skipped: disabled by PANDABREW_NO_SELF_UPDATE')
+  expect(result.stdout).toContain('Installed Packages are up to date')
+  expect(result.stdout).not.toContain('Everything is up to date')
 })
