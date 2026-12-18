@@ -27,6 +27,7 @@ const GITHUB_API_VERSION = '2022-11-28'
 const REQUEST_TIMEOUT_MS = 30_000
 const VERSION_CHECK_TIMEOUT_MS = 10_000
 const PACKAGE_MANAGER_TIMEOUT_MS = 120_000
+const MAX_RELEASE_PAGES = 20
 
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
@@ -312,8 +313,11 @@ async function updateBinary(
 
   context.reporter.step(`Updating Pandabrew ${context.currentVersion} → ${selected.version}`)
   const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`
-  const downloadPath = `${install.executablePath}.panda-dl-${suffix}`
-  const stagedPath = `${install.executablePath}.panda-new-${suffix}`
+  const execDir = path.dirname(install.executablePath)
+  const execBase = path.basename(install.executablePath)
+  // Prefix with `.` so an uncatchable SIGKILL never leaves an executable matching `panda*` on PATH.
+  const downloadPath = path.join(execDir, `.${execBase}.panda-dl-${suffix}`)
+  const stagedPath = path.join(execDir, `.${execBase}.panda-new-${suffix}`)
 
   try {
     const actualSha256 = await downloadWithSha256(
@@ -462,6 +466,8 @@ function detectPackageManager(
 ): PackageManager {
   if (resolvedPath.includes('/.pnpm/') || resolvedPath.includes('/pnpm/global/')) return 'pnpm'
   if (resolvedPath.includes('/.bun/')) return 'bun'
+  // Standard npm global prefix (`.../lib/node_modules/pandabrew/...`): ignore parent script user-agent hints.
+  if (resolvedPath.includes('/lib/node_modules/pandabrew/')) return 'npm'
 
   const fromUserAgent = managerFromHint(env.npm_config_user_agent)
   if (fromUserAgent !== undefined) return fromUserAgent
@@ -498,6 +504,9 @@ async function fetchReleases(
   while (url !== undefined) {
     if (visited.has(url)) {
       throw new PandaError('GITHUB_ERROR', 'GitHub returned a cyclic pagination URL.')
+    }
+    if (visited.size >= MAX_RELEASE_PAGES) {
+      throw new PandaError('GITHUB_ERROR', 'GitHub returned too many release pages.')
     }
     visited.add(url)
 

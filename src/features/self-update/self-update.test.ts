@@ -148,6 +148,11 @@ test('detects global npm, pnpm, and bun installs while classifying ephemeral run
       expected: { kind: 'package-manager', manager: 'npm', packageName: 'pandabrew' },
     },
     {
+      entryPath: '/opt/homebrew/lib/node_modules/pandabrew/dist/bin.mjs',
+      env: { npm_config_user_agent: 'pnpm/12.23.0 npm/? node/v24.0.0 darwin arm64' },
+      expected: { kind: 'package-manager', manager: 'npm', packageName: 'pandabrew' },
+    },
+    {
       entryPath:
         '/Users/you/Library/pnpm/global/5/.pnpm/pandabrew@0.1.1/node_modules/pandabrew/dist/bin.mjs',
       env: {},
@@ -1007,6 +1012,40 @@ test('returns SYSTEM_ERROR with an actionable hint when the package manager exit
     message: 'The npm registry returned 503 for pandabrew.',
     hint: 'Check the network connection and try again.',
   })
+})
+
+test('stops pagination when the GitHub releases endpoint returns more than the page limit', async () => {
+  // Arrange
+  const dir = await tempDir('binary-page-cap')
+  const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
+  let pageCount = 0
+  const origin = await startServer((_request, response) => {
+    pageCount++
+    response.writeHead(200, {
+      'content-type': 'application/json',
+      link: `<${origin}/repos/laststance/pandabrew/releases?per_page=100&page=${pageCount + 1}>; rel="next"`,
+    })
+    response.end(JSON.stringify([]))
+  })
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: origin,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'binary',
+    version: '0.1.1',
+    code: 'GITHUB_ERROR',
+    message: 'GitHub returned too many release pages.',
+    hint: undefined,
+  })
+  expect(pageCount).toBe(20)
 })
 
 test('skips self-update when disabled via PANDABREW_NO_SELF_UPDATE or running from a local install', async () => {
