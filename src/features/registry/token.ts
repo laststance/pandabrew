@@ -12,11 +12,16 @@ export type FoundToken = {
 
 const PUBLIC_GITHUB_API_ORIGIN = 'https://api.github.com'
 
-function shouldPinPublicGitHubHost(env: Record<string, string | undefined>): boolean {
-  const ghHost = env.GH_HOST?.trim()
-  if (ghHost !== undefined && ghHost !== '') {
-    return ghHost.toLowerCase() === 'github.com'
-  }
+/**
+ * Decides whether `gh auth token` should pin `--hostname github.com`.
+ *
+ * `GitHubClient` talks to `PANDABREW_GITHUB_API_URL` (defaulting to `https://api.github.com`)
+ * and ignores `GH_HOST`, so pinning `github.com` depends strictly on `PANDABREW_GITHUB_API_URL`.
+ *
+ * @param env - Environment variables to inspect.
+ * @returns `true` when `PANDABREW_GITHUB_API_URL` is unset/empty or targets `https://api.github.com`.
+ */
+export function shouldPinPublicGitHubHost(env: Record<string, string | undefined>): boolean {
   const apiUrl = env.PANDABREW_GITHUB_API_URL?.trim()
   if (apiUrl === undefined || apiUrl === '') return true
   try {

@@ -3236,7 +3236,11 @@ test('redacts registry credentials from self.target and error output while runni
       return { code: 0, stdout: `${globalRoot}\n`, stderr: '' }
     }
     if (failInstall) {
-      return { code: 1, stdout: '', stderr: `registry failure at ${queryRegistry}\n` }
+      return {
+        code: 1,
+        stdout: '',
+        stderr: `registry failure (${userinfoRegistry}): [${queryRegistry}]\n`,
+      }
     }
     await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.2.0' }))
     return { code: 0, stdout: '', stderr: '' }
@@ -3296,7 +3300,7 @@ test('redacts registry credentials from self.target and error output while runni
     method: 'npm',
     version: '0.1.1',
     code: 'SYSTEM_ERROR',
-    message: `npm install --global pandabrew@0.2.0 --registry=${origin}/registry failed: registry failure at ${origin}/registry`,
+    message: `npm install --global pandabrew@0.2.0 --registry=${origin}/registry failed: registry failure (${origin}/registry): [${origin}/registry]`,
     hint: `Run \`npm install --global pandabrew@0.2.0 --registry=${origin}/registry\` yourself to see the full output.`,
   })
   expect(cwds.every((cwd) => cwd === os.homedir())).toBe(true)

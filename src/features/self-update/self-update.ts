@@ -1028,12 +1028,20 @@ function redactUrlForDisplay(rawUrl: string): string {
     const pathname = parsed.pathname.replace(/\/+$/, '')
     return `${parsed.origin}${pathname}`
   } catch {
+    // Fail closed if URL parsing fails (e.g. malformed port or brackets): strip userinfo and query/fragment.
     return rawUrl
+      .replace(/^(https?:\/\/)[^/@\s]+@/i, '$1')
+      .replace(/[?#].*$/, '')
+      .replace(/\/+$/, '')
   }
 }
 
 function sanitizeTextUrls(text: string): string {
-  return text.replace(/https?:\/\/[^\s'"<>]+/gi, (match) => redactUrlForDisplay(match))
+  return text.replace(/https?:\/\/[^\s'"<>]+/gi, (match) => {
+    const trailing = /[,.;:)\]`]+$/.exec(match)?.[0] ?? ''
+    const core = trailing === '' ? match : match.slice(0, -trailing.length)
+    return `${redactUrlForDisplay(core)}${trailing}`
+  })
 }
 
 async function fetchWithSafeRedirects(
@@ -1727,7 +1735,8 @@ async function resolveNpmRegistryUrl(
     })
     const fromConfig = result.stdout.trim()
     if (result.code !== 0 || !/^https?:\/\//i.test(fromConfig)) {
-      const detail = result.stderr.trim() || fromConfig || `exit code ${result.code}`
+      const rawDetail = result.stderr.trim() || fromConfig || `exit code ${result.code}`
+      const detail = sanitizeTextUrls(rawDetail)
       throw new PandaError(
         'SYSTEM_ERROR',
         `Could not determine the ${manager} registry: ${detail}`,
