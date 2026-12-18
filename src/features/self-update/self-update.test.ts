@@ -6,6 +6,8 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
+  rm,
   symlink,
   utimes,
   writeFile,
@@ -1284,15 +1286,19 @@ test('fails with SYSTEM_ERROR when the package manager exits zero without updati
     mkdir(missingPackageDir, { recursive: true }),
   ])
   await writeFile(staleManifest, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
+  await writeFile(missingManifest, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
   const origin = await startServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ 'dist-tags': { latest: '0.2.0' } }))
   })
   const makeNoopExec =
-    (root: string) =>
+    (root: string, removeManifest?: string) =>
     async (_command: string, args: string[]): Promise<ExecResult> => {
       if (args[0] === 'root' && args[1] === '-g') {
         return { code: 0, stdout: `${root}\n`, stderr: '' }
+      }
+      if (removeManifest !== undefined) {
+        await rm(removeManifest, { force: true })
       }
       return { code: 0, stdout: '', stderr: '' }
     }
@@ -1320,7 +1326,7 @@ test('fails with SYSTEM_ERROR when the package manager exits zero without updati
     },
     reporter: silentReporter,
     npmRegistryUrl: origin,
-    runExec: makeNoopExec(missingRoot),
+    runExec: makeNoopExec(missingRoot, missingManifest),
   })
 
   // Assert
@@ -2361,14 +2367,19 @@ test('serializes concurrent stale-lock recovery without deleting a fresh lock or
   ])
 
   // Assert
-  expect(first.status).not.toBe('failed')
-  expect(second.status).toBe('updated')
-  expect(second).toMatchObject({ version: '0.3.0' })
-  expect(await readFile(binaryPath, 'utf8')).toBe(v030.script)
+  if (second.status === 'updated') {
+    expect(first).toEqual({ status: 'current', method: 'binary', version: '0.3.0' })
+    expect(second).toMatchObject({ version: '0.3.0' })
+    expect(await readFile(binaryPath, 'utf8')).toBe(v030.script)
+  } else {
+    expect(first).toMatchObject({ status: 'updated', version: '0.2.0' })
+    expect(second).toMatchObject({ status: 'failed', code: 'CONFLICT' })
+    expect(await readFile(binaryPath, 'utf8')).toBe(v020.script)
+  }
   expect(await readdir(dir)).toEqual(['panda'])
 })
 
-test('does not remove the update lock on release if another owner replaced its token', async () => {
+test('aborts commit and preserves the update lock if another owner replaced its token', async () => {
   // Arrange
   const dir = await tempDir('binary-foreign-lock-token')
   const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
@@ -2407,7 +2418,7 @@ test('does not remove the update lock on release if another owner replaced its t
   })
   const runExec = async (command: string): Promise<ExecResult> => {
     if (command === binaryPath) {
-      // Simulate another owner taking over lockPath before this updater releases it.
+      // Simulate another owner taking over lockPath before this updater commits and releases it.
       await writeFile(lockPath, foreignPayload)
       return { code: 0, stdout: '0.1.1\n', stderr: '' }
     }
@@ -2425,12 +2436,14 @@ test('does not remove the update lock on release if another owner replaced its t
 
   // Assert
   expect(outcome).toEqual({
-    status: 'updated',
+    status: 'failed',
     method: 'binary',
-    previous: '0.1.1',
-    version: '0.2.0',
-    target: binaryPath,
+    version: '0.1.1',
+    code: 'SYSTEM_ERROR',
+    message: `Lost update lock for ${binaryPath} before committing.`,
+    hint: 'Run `panda upgrade` again.',
   })
+  expect(await readFile(binaryPath, 'utf8')).toBe('#!/bin/sh\necho "0.1.1"\n')
   expect(await readFile(lockPath, 'utf8')).toBe(foreignPayload)
 })
 
@@ -2497,17 +2510,19 @@ test('rejects oversized GitHub release metadata and npm registry metadata before
   })
 })
 
-test('reclaims abandoned self-update temp files older than 24 hours while preserving recent ones', async () => {
+test('reclaims only generated self-update temp files older than 24 hours while preserving recent and unrelated files', async () => {
   // Arrange
   const dir = await tempDir('binary-stale-temps')
   const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
-  const oldDownload = path.join(dir, '.panda.panda-dl-old')
-  const oldStaged = path.join(dir, '.panda.panda-new-old')
-  const activeDownload = path.join(dir, '.panda.panda-dl-active')
-  const activeStaged = path.join(dir, '.panda.panda-new-active')
+  const oldDownload = path.join(dir, '.panda.panda-dl-12345-aabbccddeeff')
+  const oldStaged = path.join(dir, '.panda.panda-new-12345-001122334455')
+  const unrelatedBackup = path.join(dir, '.panda.panda-new-backup')
+  const activeDownload = path.join(dir, '.panda.panda-dl-67890-112233445566')
+  const activeStaged = path.join(dir, '.panda.panda-new-67890-ffeeddccbbaa')
   await Promise.all([
     writeFile(oldDownload, 'stale dl'),
     writeFile(oldStaged, 'stale new'),
+    writeFile(unrelatedBackup, 'user backup'),
     writeFile(activeDownload, 'active dl'),
     writeFile(activeStaged, 'active new'),
   ])
@@ -2515,6 +2530,7 @@ test('reclaims abandoned self-update temp files older than 24 hours while preser
   await Promise.all([
     utimes(oldDownload, staleDate, staleDate),
     utimes(oldStaged, staleDate, staleDate),
+    utimes(unrelatedBackup, staleDate, staleDate),
   ])
   const nextBinary = makeGzippedBinary('0.2.0')
   const origin = await startServer((request, response) => {
@@ -2561,8 +2577,211 @@ test('reclaims abandoned self-update temp files older than 24 hours while preser
     target: binaryPath,
   })
   expect((await readdir(dir)).sort()).toEqual([
-    '.panda.panda-dl-active',
-    '.panda.panda-new-active',
+    '.panda.panda-dl-67890-112233445566',
+    '.panda.panda-new-67890-ffeeddccbbaa',
+    '.panda.panda-new-backup',
     'panda',
+  ])
+})
+
+test('excludes Registry-managed Bin executables from standalone self-update and recognizes custom BUN_INSTALL roots', async () => {
+  // Arrange
+  const root = await tempDir('detect-managed-and-bun')
+  const packagesDir = path.join(root, 'packages')
+  const managedBinDir = path.join(packagesDir, 'panda', '0.1.1', 'bin')
+  await mkdir(managedBinDir, { recursive: true })
+  const managedBin = await makeBin(managedBinDir, 'panda', '#!/bin/sh\necho 0.1.1\n')
+  const bunInstall = path.join(root, 'custom-bun')
+  const bunDist = path.join(bunInstall, 'install', 'global', 'node_modules', 'pandabrew', 'dist')
+  await mkdir(bunDist, { recursive: true })
+  const bunEntry = path.join(bunDist, 'bin.mjs')
+  await writeFile(bunEntry, '// entry\n')
+
+  // Act
+  const managed = detectInstallation({
+    binaryTarget: 'darwin-arm64',
+    execPath: managedBin,
+    entryPath: undefined,
+    packagesDir,
+    env: {},
+  })
+  const customBun = detectInstallation({
+    binaryTarget: undefined,
+    execPath: process.execPath,
+    entryPath: bunEntry,
+    env: { BUN_INSTALL: bunInstall },
+  })
+
+  // Assert
+  expect(managed).toEqual({ kind: 'local', reason: 'managed by a Package Receipt' })
+  expect(customBun).toEqual({
+    kind: 'package-manager',
+    manager: 'bun',
+    packageName: 'pandabrew',
+    packageJsonPath: path.join(
+      bunInstall,
+      'install',
+      'global',
+      'node_modules',
+      'pandabrew',
+      'package.json',
+    ),
+  })
+})
+
+test('refuses to replace a binary whose file identity changed to another executable while downloading', async () => {
+  // Arrange
+  const dir = await tempDir('binary-identity-changed')
+  const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
+  const replacementPath = await makeBin(dir, 'other', '#!/bin/sh\necho "0.1.5"\n')
+  const nextBinary = makeGzippedBinary('0.3.0')
+  const origin = await startServer((request, response) => {
+    if (request.url === '/repos/laststance/pandabrew/releases?per_page=100') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(
+        JSON.stringify([
+          {
+            tag_name: 'v0.3.0',
+            draft: false,
+            prerelease: false,
+            published_at: '2026-01-02T00:00:00Z',
+            assets: [
+              {
+                name: 'panda-darwin-arm64.gz',
+                size: nextBinary.gzipped.length,
+                browser_download_url: `${origin}/downloads/panda.gz`,
+                digest: `sha256:${nextBinary.sha256}`,
+              },
+            ],
+          },
+        ]),
+      )
+      return
+    }
+    void rename(replacementPath, binaryPath).then(() => {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' })
+      response.end(nextBinary.gzipped)
+    })
+  })
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: origin,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'binary',
+    version: '0.1.1',
+    code: 'CONFLICT',
+    message: `${binaryPath} changed while Pandabrew was downloading.`,
+    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+  })
+  expect(await readFile(binaryPath, 'utf8')).toBe('#!/bin/sh\necho "0.1.5"\n')
+})
+
+test('aborts package-manager update when package.json is removed before acquiring the lock', async () => {
+  // Arrange
+  const root = await tempDir('pm-missing-manifest')
+  const globalRoot = path.join(root, 'lib', 'node_modules')
+  const pkgDir = path.join(globalRoot, 'pandabrew')
+  await mkdir(pkgDir, { recursive: true })
+  const packageJsonPath = path.join(pkgDir, 'package.json')
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
+  const origin = await startServer((_request, response) => {
+    void rm(packageJsonPath, { force: true }).then(() => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ 'dist-tags': { latest: '0.2.0' } }))
+    })
+  })
+  const calls: string[] = []
+  const runExec = async (command: string, args: string[]): Promise<ExecResult> => {
+    calls.push(`${command} ${args.join(' ')}`)
+    if (args[0] === 'root' && args[1] === '-g') {
+      return { code: 0, stdout: `${globalRoot}\n`, stderr: '' }
+    }
+    return { code: 0, stdout: '', stderr: '' }
+  }
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: {
+      kind: 'package-manager',
+      manager: 'npm',
+      packageName: 'pandabrew',
+      packageJsonPath,
+    },
+    reporter: silentReporter,
+    npmRegistryUrl: origin,
+    runExec,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'npm',
+    version: '0.1.1',
+    code: 'SYSTEM_ERROR',
+    message: `Could not verify the installed Pandabrew version at ${packageJsonPath}.`,
+    hint: 'Check your global Pandabrew installation and try again.',
+  })
+  expect(calls).toEqual(['npm root -g'])
+})
+
+test('falls back to npm view when an authenticated npm mirror rejects unauthenticated metadata fetch', async () => {
+  // Arrange
+  const root = await tempDir('pm-auth-mirror')
+  const globalRoot = path.join(root, 'lib', 'node_modules')
+  const pkgDir = path.join(globalRoot, 'pandabrew')
+  await mkdir(pkgDir, { recursive: true })
+  const packageJsonPath = path.join(pkgDir, 'package.json')
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
+  const origin = await startServer((_request, response) => {
+    response.writeHead(401).end('unauthorized')
+  })
+  const calls: string[] = []
+  const runExec = async (command: string, args: string[]): Promise<ExecResult> => {
+    calls.push(`${command} ${args.join(' ')}`)
+    if (args[0] === 'root' && args[1] === '-g') {
+      return { code: 0, stdout: `${globalRoot}\n`, stderr: '' }
+    }
+    if (args[0] === 'view') {
+      return { code: 0, stdout: '0.2.0\n', stderr: '' }
+    }
+    await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.2.0' }))
+    return { code: 0, stdout: '', stderr: '' }
+  }
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: {
+      kind: 'package-manager',
+      manager: 'npm',
+      packageName: 'pandabrew',
+      packageJsonPath,
+    },
+    reporter: silentReporter,
+    npmRegistryUrl: origin,
+    runExec,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'updated',
+    method: 'npm',
+    previous: '0.1.1',
+    version: '0.2.0',
+    target: `npm install --global pandabrew@0.2.0 --registry=${origin}`,
+  })
+  expect(calls).toEqual([
+    'npm root -g',
+    `npm view pandabrew dist-tags.latest --registry=${origin}`,
+    `npm install --global pandabrew@0.2.0 --registry=${origin}`,
   ])
 })

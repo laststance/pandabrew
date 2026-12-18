@@ -241,6 +241,7 @@ export function selfUpdateContext(runtime: Runtime, token: string | undefined): 
       binaryTarget: Binary.target,
       execPath: process.execPath,
       entryPath: process.argv[1],
+      packagesDir: runtime.paths.packagesDir,
       env: runtime.env,
     }),
     reporter: runtime.reporter,

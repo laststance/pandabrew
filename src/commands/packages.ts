@@ -126,7 +126,21 @@ async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean })
     const registry = await openRegistry(runtime, tokenLookup)
     rawOutcome = await upgradePackages(installContext(runtime, registry), [], forceOption)
   } catch (error) {
-    if (!(error instanceof PandaError) || error.code === 'CANCELLED') throw error
+    if (!(error instanceof PandaError)) throw error
+    if (error.code === 'CANCELLED') {
+      if (self.status !== 'updated') throw error
+      const message = `Cancelled: Pandabrew was updated to ${self.version}, and no Packages were changed.`
+      runtime.reporter.warn(message)
+      process.exitCode = 130
+      return {
+        self,
+        error: { code: 'CANCELLED' as const, message, hint: undefined },
+        upgraded: [],
+        current: [],
+        skipped: [],
+        failed: [],
+      }
+    }
     warnSelfUpdateFailure(runtime, self)
     const hint = error.hint === undefined ? '' : ` ${error.hint}`
     runtime.reporter.warn(`Packages not upgraded: ${error.message}${hint}`)
@@ -163,6 +177,9 @@ function reportBareUpgradeSummary(
   self: SelfUpdateOutcome,
   outcome: UpgradeOutcome,
 ): void {
+  if (self.status === 'skipped') {
+    runtime.reporter.note(`Pandabrew skipped: ${self.reason}`)
+  }
   warnSelfUpdateFailure(runtime, self)
   reportUpgradeIssues(runtime, outcome)
   if (self.status === 'failed' || outcome.failed.length > 0) {
@@ -171,7 +188,6 @@ function reportBareUpgradeSummary(
   }
   if (outcome.upgraded.length > 0 || outcome.skipped.length > 0) return
   if (self.status === 'skipped') {
-    runtime.reporter.note(`Pandabrew skipped: ${self.reason}`)
     runtime.reporter.success('Installed Packages are up to date')
   } else if (self.status === 'current') {
     runtime.reporter.success('Everything is up to date')

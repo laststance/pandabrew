@@ -5,7 +5,18 @@ import {
   createWriteStream,
   realpathSync,
 } from 'node:fs'
-import { access, chmod, lstat, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import {
+  access,
+  chmod,
+  link,
+  lstat,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -237,13 +248,18 @@ export function detectInstallation(input: {
   binaryTarget: string | undefined
   execPath: string
   entryPath: string | undefined
+  packagesDir?: string | undefined
   env: Record<string, string | undefined>
 }): SelfInstall {
   if (input.binaryTarget !== undefined) {
+    const executablePath = safeRealpath(input.execPath)
+    if (isInsidePackagesDir(executablePath, input.packagesDir)) {
+      return { kind: 'local', reason: 'managed by a Package Receipt' }
+    }
     return {
       kind: 'binary',
       target: input.binaryTarget,
-      executablePath: safeRealpath(input.execPath),
+      executablePath,
     }
   }
 
@@ -361,6 +377,7 @@ async function updateBinary(
   }
 
   await assertWritableDir(install.executablePath)
+  const initialIdentity = await readFileIdentity(install.executablePath)
   const execDir = path.dirname(install.executablePath)
   const execBase = path.basename(install.executablePath)
   await removeStaleSelfUpdateTemps(execDir, execBase)
@@ -413,9 +430,9 @@ async function updateBinary(
       lockPath,
       install.executablePath,
       lockWaitTimeoutMs,
-      async () => {
+      async (verifyLock) => {
         // Re-check the on-disk binary inside the lock so a slower updater never downgrades a concurrent win
-        // or overwrites a binary whose version cannot be verified.
+        // or overwrites a binary whose version or identity cannot be verified.
         const onDiskVersion = await readOnDiskBinaryVersion(install.executablePath, runExec)
         if (onDiskVersion === undefined) {
           throw new PandaError(
@@ -427,6 +444,20 @@ async function updateBinary(
         if (!isNewerVersion(selected.version, onDiskVersion)) {
           return { status: 'current', version: onDiskVersion }
         }
+        const currentIdentity = await readFileIdentity(install.executablePath)
+        if (
+          initialIdentity !== undefined &&
+          (currentIdentity === undefined ||
+            currentIdentity.dev !== initialIdentity.dev ||
+            currentIdentity.ino !== initialIdentity.ino)
+        ) {
+          throw new PandaError(
+            'CONFLICT',
+            `${install.executablePath} changed while Pandabrew was downloading.`,
+            { hint: 'Run `panda upgrade` again to verify and update the current binary.' },
+          )
+        }
+        await verifyLock()
         await rename(stagedPath, install.executablePath)
         return { status: 'updated', version: selected.version }
       },
@@ -469,23 +500,39 @@ async function updatePackageManager(
   assertSafeHttpUrl(npmBase, 'The npm registry URL', 'SYSTEM_ERROR')
   const userAgent = `pandabrew/${context.currentVersion}`
   const maxMetadataBytes = context.maxMetadataBytes ?? MAX_METADATA_BYTES
-  const latest = await fetchNpmLatest(npmBase, install.packageName, userAgent, maxMetadataBytes)
+  const latest = await fetchNpmLatest(
+    npmBase,
+    install.packageName,
+    userAgent,
+    maxMetadataBytes,
+    install.manager,
+    runExec,
+  )
   if (!isNewerVersion(latest, context.currentVersion)) {
     return { status: 'current', method: install.manager, version: context.currentVersion }
   }
 
-  const lockPath = packageManagerLockPath(install.packageJsonPath)
+  // Derive the lock from the stable global package path rather than a realpathed pnpm symlink.
+  const lockPath = packageManagerLockPath(path.join(globalRoot, install.packageName))
   const lockWaitTimeoutMs = context.lockWaitTimeoutMs ?? LOCK_WAIT_TIMEOUT_MS
   const committed = await withUpdateLock(
     lockPath,
     install.packageJsonPath,
     lockWaitTimeoutMs,
-    async () => {
-      // Re-check package.json inside the lock so a concurrent update already at >= latest skips reinstall.
+    async (verifyLock) => {
+      // Re-check package.json inside the lock so uninstalled/corrupt installs abort and concurrent wins stay intact.
       const onDiskVersion = await readOnDiskPackageVersion(install.packageJsonPath)
-      if (onDiskVersion !== undefined && !isNewerVersion(latest, onDiskVersion)) {
+      if (onDiskVersion === undefined) {
+        throw new PandaError(
+          'SYSTEM_ERROR',
+          `Could not verify the installed Pandabrew version at ${install.packageJsonPath}.`,
+          { hint: 'Check your global Pandabrew installation and try again.' },
+        )
+      }
+      if (!isNewerVersion(latest, onDiskVersion)) {
         return { status: 'current' as const, version: onDiskVersion }
       }
+      await verifyLock()
       return runPackageManagerInstall({
         context,
         install,
@@ -606,16 +653,36 @@ function safeRealpath(filePath: string): string {
   }
 }
 
+function isInsidePackagesDir(executablePath: string, packagesDir: string | undefined): boolean {
+  if (packagesDir === undefined || packagesDir === '') return false
+  const root = safeRealpath(packagesDir).replace(/\/+$/, '')
+  return root !== '' && executablePath.startsWith(`${root}/`)
+}
+
 function detectGlobalPackageManager(
   resolvedEntry: string,
   env: Record<string, string | undefined>,
 ): PackageManager | undefined {
   if (resolvedEntry.includes('/pnpm/global/')) return 'pnpm'
-  if (resolvedEntry.includes('/.bun/install/global/')) return 'bun'
+  if (resolvedEntry.includes('/.bun/install/global/') || matchesBunInstall(resolvedEntry, env)) {
+    return 'bun'
+  }
   if (NPM_GLOBAL_PACKAGE_PATTERN.test(resolvedEntry) || matchesNpmPrefix(resolvedEntry, env)) {
     return 'npm'
   }
   return undefined
+}
+
+function matchesBunInstall(
+  resolvedEntry: string,
+  env: Record<string, string | undefined>,
+): boolean {
+  const bunInstall = env.BUN_INSTALL?.trim()
+  if (bunInstall === undefined || bunInstall === '') return false
+  const resolvedRoot = safeRealpath(
+    path.join(bunInstall, 'install', 'global', 'node_modules'),
+  ).replace(/\/+$/, '')
+  return resolvedRoot !== '' && resolvedEntry.startsWith(`${resolvedRoot}/pandabrew/`)
 }
 
 function matchesNpmPrefix(resolvedEntry: string, env: Record<string, string | undefined>): boolean {
@@ -834,16 +901,26 @@ async function removeStaleSelfUpdateTemps(
 ): Promise<void> {
   const entries = await readdir(execDir).catch(() => undefined)
   if (entries === undefined) return
-  const dlPrefix = `.${execBase}.panda-dl-`
-  const stagedPrefix = `.${execBase}.panda-new-`
+  const escapedBase = execBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Match only exact generated temp names (`.<base>.panda-(dl|new)-<pid>-<12hex>`) so user files are never deleted.
+  const generatedTempPattern = new RegExp(
+    `^\\.${escapedBase}\\.panda-(?:dl|new)-\\d+-[0-9a-f]{12}$`,
+  )
   for (const name of entries) {
-    if (!name.startsWith(dlPrefix) && !name.startsWith(stagedPrefix)) continue
+    if (!generatedTempPattern.test(name)) continue
     const entryPath = path.join(execDir, name)
     const info = await lstat(entryPath).catch(() => undefined)
     if (info !== undefined && info.isFile() && nowMs - info.mtimeMs > STALE_TEMP_MS) {
       await rm(entryPath, { force: true }).catch(() => {})
     }
   }
+}
+
+async function readFileIdentity(
+  filePath: string,
+): Promise<{ dev: number; ino: number } | undefined> {
+  const info = await stat(filePath).catch(() => undefined)
+  return info === undefined ? undefined : { dev: info.dev, ino: info.ino }
 }
 
 async function assertWritableDir(executablePath: string): Promise<void> {
@@ -1123,36 +1200,40 @@ async function withUpdateLock<T>(
   lockPath: string,
   targetPath: string,
   timeoutMs: number,
-  action: () => Promise<T>,
+  action: (verifyOwnership: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   const ownerToken = randomBytes(16).toString('hex')
   await acquireUpdateLock(lockPath, targetPath, ownerToken, timeoutMs)
+  const verifyOwnership = async (): Promise<void> => {
+    if (!(await hasLockOwnership(lockPath, ownerToken))) {
+      throw new PandaError(
+        'SYSTEM_ERROR',
+        `Lost update lock for ${targetPath} before committing.`,
+        { hint: 'Run `panda upgrade` again.' },
+      )
+    }
+  }
   try {
-    return await action()
+    return await action(verifyOwnership)
   } finally {
     await releaseLockFile(lockPath, ownerToken)
   }
 }
 
 async function tryCreateLockFile(lockPath: string, ownerToken: string): Promise<boolean> {
-  let handle: Awaited<ReturnType<typeof open>>
+  const initPath = `${lockPath}.init-${process.pid}-${randomBytes(6).toString('hex')}`
+  const payload = JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() })
   try {
-    handle = await open(lockPath, 'wx')
+    // Write complete JSON to a private file and link(2) it so lockPath is never visible empty.
+    await writeFile(initPath, payload, { flag: 'wx' })
+    await link(initPath, lockPath)
+    return true
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
     throw error
+  } finally {
+    await rm(initPath, { force: true }).catch(() => {})
   }
-  try {
-    await handle.writeFile(
-      JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() }),
-    )
-  } catch (error) {
-    await handle.close().catch(() => {})
-    await rm(lockPath, { force: true }).catch(() => {})
-    throw error
-  }
-  await handle.close()
-  return true
 }
 
 async function acquireUpdateLock(
@@ -1165,7 +1246,8 @@ async function acquireUpdateLock(
   let delayMs = 25
 
   while (!(await tryCreateLockFile(lockPath, ownerToken))) {
-    if ((await isLockStale(lockPath)) && (await reclaimStaleLock(lockPath))) {
+    const stale = await inspectStaleLock(lockPath)
+    if (stale !== undefined && (await reclaimStaleLock(lockPath, stale))) {
       if (Date.now() < deadline) continue
     }
     if (Date.now() >= deadline) {
@@ -1180,19 +1262,36 @@ async function acquireUpdateLock(
   }
 }
 
-async function reclaimStaleLock(lockPath: string): Promise<boolean> {
+async function reclaimStaleLock(
+  lockPath: string,
+  observed: { dev: number; ino: number },
+): Promise<boolean> {
   const reclaimPath = `${lockPath}.reclaim`
   const reclaimToken = randomBytes(16).toString('hex')
   let acquired = await tryCreateLockFile(reclaimPath, reclaimToken)
-  if (!acquired && (await isReclaimLockStale(reclaimPath))) {
-    await rm(reclaimPath, { force: true }).catch(() => {})
-    acquired = await tryCreateLockFile(reclaimPath, reclaimToken)
+  if (!acquired) {
+    const staleReclaim = await inspectStaleReclaimLock(reclaimPath)
+    if (staleReclaim !== undefined) {
+      // Only remove the reclaim lock if its inode still matches what we inspected.
+      const current = await readFileIdentity(reclaimPath)
+      if (current?.dev === staleReclaim.dev && current.ino === staleReclaim.ino) {
+        await rm(reclaimPath, { force: true }).catch(() => {})
+      }
+      acquired = await tryCreateLockFile(reclaimPath, reclaimToken)
+    }
   }
   if (!acquired) return false
 
   try {
-    // Re-verify staleness inside the reclaim lock so two reclaimers never remove a fresh lock.
-    if (!(await isLockStale(lockPath))) return false
+    // Re-verify both staleness and inode inside the reclaim lock so a fresh lock is never removed.
+    const currentStale = await inspectStaleLock(lockPath)
+    if (
+      currentStale === undefined ||
+      currentStale.dev !== observed.dev ||
+      currentStale.ino !== observed.ino
+    ) {
+      return false
+    }
     await rm(lockPath, { force: true }).catch(() => {})
     return true
   } finally {
@@ -1200,52 +1299,57 @@ async function reclaimStaleLock(lockPath: string): Promise<boolean> {
   }
 }
 
-async function isReclaimLockStale(reclaimPath: string): Promise<boolean> {
+async function inspectStaleReclaimLock(
+  reclaimPath: string,
+): Promise<{ dev: number; ino: number } | undefined> {
   const stats = await stat(reclaimPath).catch(() => undefined)
-  if (stats === undefined) return false
-  if (Date.now() - stats.mtimeMs <= RECLAIM_LOCK_STALE_MS) return false
-  return isLockStale(reclaimPath)
+  if (stats === undefined) return undefined
+  if (Date.now() - stats.mtimeMs <= RECLAIM_LOCK_STALE_MS) return undefined
+  return inspectStaleLock(reclaimPath)
 }
 
-async function isLockStale(lockPath: string): Promise<boolean> {
+async function inspectStaleLock(
+  lockPath: string,
+): Promise<{ dev: number; ino: number } | undefined> {
   const stats = await stat(lockPath).catch(() => undefined)
-  if (stats === undefined) return false
+  if (stats === undefined) return undefined
+  const identity = { dev: stats.dev, ino: stats.ino }
 
   const ageMs = Date.now() - stats.mtimeMs
   const raw = await readFile(lockPath, 'utf8').catch(() => undefined)
   if (raw === undefined) {
-    // If the file disappeared it is no longer stale; if it remains unreadable past grace, allow reclaim.
-    return (
-      (await stat(lockPath).catch(() => undefined)) !== undefined &&
+    return (await stat(lockPath).catch(() => undefined)) !== undefined &&
       ageMs > LOCK_UNREADABLE_GRACE_MS
-    )
+      ? identity
+      : undefined
   }
 
   let parsedJson: unknown
   try {
     parsedJson = JSON.parse(raw)
   } catch {
-    // Allow a brand-new lock file a brief window to finish flushing its JSON payload.
-    return ageMs > LOCK_UNREADABLE_GRACE_MS
+    return ageMs > LOCK_UNREADABLE_GRACE_MS ? identity : undefined
   }
 
   const parsed = UpdateLockSchema.safeParse(parsedJson)
-  if (!parsed.success) return ageMs > LOCK_UNREADABLE_GRACE_MS
+  if (!parsed.success) return ageMs > LOCK_UNREADABLE_GRACE_MS ? identity : undefined
   // Never steal a lock while its owning PID is still alive.
-  return !isProcessAlive(parsed.data.pid)
+  return isProcessAlive(parsed.data.pid) ? undefined : identity
+}
+
+async function hasLockOwnership(lockPath: string, ownerToken: string): Promise<boolean> {
+  const raw = await readFile(lockPath, 'utf8').catch(() => undefined)
+  if (raw === undefined) return false
+  try {
+    const parsed = UpdateLockSchema.safeParse(JSON.parse(raw))
+    return parsed.success && parsed.data.token === ownerToken
+  } catch {
+    return false
+  }
 }
 
 async function releaseLockFile(lockPath: string, ownerToken: string): Promise<void> {
-  const raw = await readFile(lockPath, 'utf8').catch(() => undefined)
-  if (raw === undefined) return
-  let parsedJson: unknown
-  try {
-    parsedJson = JSON.parse(raw)
-  } catch {
-    return
-  }
-  const parsed = UpdateLockSchema.safeParse(parsedJson)
-  if (!parsed.success || parsed.data.token !== ownerToken) return
+  if (!(await hasLockOwnership(lockPath, ownerToken))) return
   await rm(lockPath, { force: true }).catch(() => {})
 }
 
@@ -1262,8 +1366,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function packageManagerLockPath(packageJsonPath: string): string {
-  const hash = createHash('sha256').update(safeRealpath(packageJsonPath)).digest('hex').slice(0, 16)
+function packageManagerLockPath(stablePackagePath: string): string {
+  const hash = createHash('sha256')
+    .update(path.resolve(stablePackagePath))
+    .digest('hex')
+    .slice(0, 16)
   // Keep lock outside node_modules so package-manager atomic folder swaps never remove or trip over it.
   return path.join(os.tmpdir(), `pandabrew-self-update-${hash}.lock`)
 }
@@ -1380,7 +1487,9 @@ async function resolveNpmRegistryUrl(
   }
 
   if (manager === 'npm' || manager === 'pnpm') {
+    // Run in homedir so a project-local .npmrc in cwd never overrides the global installation's registry.
     const result = await runExec(manager, ['config', 'get', 'registry'], {
+      cwd: os.homedir(),
       timeoutMs: VERSION_CHECK_TIMEOUT_MS,
     })
     const fromConfig = result.stdout.trim()
@@ -1397,6 +1506,8 @@ async function fetchNpmLatest(
   packageName: string,
   userAgent: string,
   maxMetadataBytes: number,
+  manager: PackageManager,
+  runExec: typeof exec,
 ): Promise<string> {
   const url = `${npmBase}/${encodeURIComponent(packageName)}`
   const response = await fetch(url, {
@@ -1411,6 +1522,19 @@ async function fetchNpmLatest(
 
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
+    // Authenticated private mirrors reject unauthenticated fetch; fall back to the manager's own view command.
+    if (
+      (response.status === 401 || response.status === 403) &&
+      (manager === 'npm' || manager === 'pnpm')
+    ) {
+      const viewed = await runExec(
+        manager,
+        ['view', packageName, 'dist-tags.latest', `--registry=${npmBase}`],
+        { cwd: os.homedir(), timeoutMs: REQUEST_TIMEOUT_MS },
+      )
+      const version = viewed.stdout.trim()
+      if (viewed.code === 0 && parseSemver(version) !== undefined) return version
+    }
     throw new PandaError(
       'SYSTEM_ERROR',
       `The npm registry returned ${response.status} for ${packageName}.`,
