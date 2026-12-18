@@ -33,24 +33,49 @@ export function exec(
   options: { timeoutMs?: number; input?: string; cwd?: string } = {},
 ): Promise<ExecResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+    const useProcessGroup = options.timeoutMs !== undefined
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      detached: useProcessGroup,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
     let stdout = ''
     let stderr = ''
+    let settled = false
+    const finish = (result: ExecResult): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
     const timer =
       options.timeoutMs === undefined
         ? undefined
-        : setTimeout(() => child.kill('SIGKILL'), options.timeoutMs)
+        : setTimeout(() => {
+            if (useProcessGroup && child.pid !== undefined) {
+              try {
+                process.kill(-child.pid, 'SIGKILL')
+              } catch {
+                child.kill('SIGKILL')
+              }
+            } else {
+              child.kill('SIGKILL')
+            }
+            // Destroy pipes so an orphaned descendant cannot keep stdio open past the timeout.
+            child.stdout.destroy()
+            child.stderr.destroy()
+            child.stdin.destroy()
+            finish({ code: -1, stdout, stderr })
+          }, options.timeoutMs)
 
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk))
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk))
     // The executable does not exist or cannot be started.
     child.on('error', (error) => {
-      clearTimeout(timer)
-      resolve({ code: 127, stdout, stderr: stderr || errorMessage(error) })
+      finish({ code: 127, stdout, stderr: stderr || errorMessage(error) })
     })
     child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({ code: code ?? -1, stdout, stderr })
+      finish({ code: code ?? -1, stdout, stderr })
     })
     // A tool that exits before reading its input must not crash us with EPIPE.
     child.stdin.on('error', () => {})

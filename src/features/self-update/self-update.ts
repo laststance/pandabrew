@@ -3,6 +3,7 @@ import {
   constants as fsConstants,
   createReadStream,
   createWriteStream,
+  existsSync,
   realpathSync,
 } from 'node:fs'
 import {
@@ -91,6 +92,7 @@ const NpmPackageSchema = z.object({
 })
 
 const PackageManifestSchema = z.object({
+  name: z.string(),
   version: SemverStringSchema,
 })
 
@@ -256,7 +258,7 @@ export function detectInstallation(input: {
 }): SelfInstall {
   if (input.binaryTarget !== undefined) {
     const executablePath = safeRealpath(input.execPath)
-    if (isInsidePackagesDir(executablePath, input.packagesDir)) {
+    if (isManagedPackageBin(executablePath, input.packagesDir)) {
       return { kind: 'local', reason: 'managed by a Package Receipt' }
     }
     return {
@@ -382,8 +384,15 @@ async function updateBinary(
   const releases = await fetchReleases(context, userAgent)
   const assetName = `panda-${install.target}.gz`
   const selected = selectLatestRelease(releases, context.currentVersion, assetName)
-  if (selected === undefined) {
+  if (selected.kind === 'current') {
     return { status: 'current', method: 'binary', version: context.currentVersion }
+  }
+  if (selected.kind === 'missing-asset') {
+    return {
+      status: 'skipped',
+      version: context.currentVersion,
+      reason: `no ${install.target} binary published for ${selected.version}`,
+    }
   }
 
   await assertWritableDir(install.executablePath)
@@ -440,19 +449,7 @@ async function updateBinary(
       install.executablePath,
       lockWaitTimeoutMs,
       async (verifyLock) => {
-        // Re-check the on-disk binary inside the lock so a slower updater never downgrades a concurrent win
-        // or overwrites a binary whose version or identity cannot be verified.
-        const onDiskVersion = await readOnDiskBinaryVersion(install.executablePath, runExec)
-        if (onDiskVersion === undefined) {
-          throw new PandaError(
-            'SYSTEM_ERROR',
-            `Could not verify the current binary at ${install.executablePath} before replacing it.`,
-            { hint: 'Check that the file is Pandabrew and run `panda upgrade` again.' },
-          )
-        }
-        if (!isNewerVersion(selected.version, onDiskVersion)) {
-          return { status: 'current', version: onDiskVersion }
-        }
+        // Verify file identity before executing the destination binary so a replaced executable is never run.
         const currentIdentity = await readFileIdentity(install.executablePath)
         if (
           currentIdentity === undefined ||
@@ -466,6 +463,18 @@ async function updateBinary(
             `${install.executablePath} changed while Pandabrew was downloading.`,
             { hint: 'Run `panda upgrade` again to verify and update the current binary.' },
           )
+        }
+        // Re-verify the on-disk binary version inside the lock before replacing it.
+        const onDiskVersion = await readOnDiskBinaryVersion(install.executablePath, runExec)
+        if (onDiskVersion === undefined) {
+          throw new PandaError(
+            'SYSTEM_ERROR',
+            `Could not verify the current binary at ${install.executablePath} before replacing it.`,
+            { hint: 'Check that the file is Pandabrew and run `panda upgrade` again.' },
+          )
+        }
+        if (!isNewerVersion(selected.version, onDiskVersion)) {
+          return { status: 'current', version: onDiskVersion }
         }
         await verifyLock()
         await rename(stagedPath, install.executablePath)
@@ -522,12 +531,9 @@ async function updatePackageManager(
     return { status: 'current', method: install.manager, version: context.currentVersion }
   }
 
-  // Derive the lock from a stable Pandabrew-owned folder independent of TMPDIR and pnpm symlinks.
-  const lockPath = await packageManagerLockPath(
-    path.join(globalRoot, install.packageName),
-    context.locksDir,
-    context.env,
-  )
+  // Derive the lock from the global installation root itself so separate PANDABREW_HOME values still serialize.
+  const lockPath = await packageManagerLockPath(globalRoot, context.locksDir)
+  await removeStaleLockTemps(lockPath)
   const lockWaitTimeoutMs = context.lockWaitTimeoutMs ?? LOCK_WAIT_TIMEOUT_MS
   const committed = await withUpdateLock(
     lockPath,
@@ -535,7 +541,10 @@ async function updatePackageManager(
     lockWaitTimeoutMs,
     async (verifyLock) => {
       // Re-check package.json inside the lock so uninstalled/corrupt installs abort and concurrent wins stay intact.
-      const onDiskVersion = await readOnDiskPackageVersion(install.packageJsonPath)
+      const onDiskVersion = await readOnDiskPackageVersion(
+        install.packageJsonPath,
+        install.packageName,
+      )
       if (onDiskVersion === undefined) {
         throw new PandaError(
           'SYSTEM_ERROR',
@@ -597,6 +606,7 @@ async function runPackageManagerInstall(options: {
 
   const installedVersion = await verifyInstalledPackageVersion(
     install.packageJsonPath,
+    install.packageName,
     latest,
     commandLine,
   )
@@ -665,6 +675,21 @@ function safeRealpath(filePath: string): string {
   } catch {
     return filePath
   }
+}
+
+function isManagedPackageBin(executablePath: string, packagesDir: string | undefined): boolean {
+  if (isInsidePackagesDir(executablePath, packagesDir)) return true
+  // Also recognize `<home>/packages/<name>/<ver>/bin/<bin>` when a sibling Receipt exists under another PANDABREW_HOME.
+  const binDir = path.dirname(executablePath)
+  if (path.basename(binDir) !== 'bin') return false
+  const versionDir = path.dirname(binDir)
+  const packageDir = path.dirname(versionDir)
+  const packagesRoot = path.dirname(packageDir)
+  if (path.basename(packagesRoot) !== 'packages') return false
+  const packageName = path.basename(packageDir)
+  const homeDir = path.dirname(packagesRoot)
+  if (packageName === '' || homeDir === packagesRoot) return false
+  return existsSync(path.join(homeDir, 'receipts', `${packageName}.json`))
 }
 
 function isInsidePackagesDir(executablePath: string, packagesDir: string | undefined): boolean {
@@ -879,23 +904,56 @@ function parseNextPageUrl(linkHeader: string | null, apiOrigin: string): string 
   return undefined
 }
 
+type ReleaseSelection =
+  | { kind: 'update'; release: GitHubRelease; version: string; asset: ReleaseAsset }
+  | { kind: 'missing-asset'; version: string }
+  | { kind: 'current' }
+
 function selectLatestRelease(
   releases: GitHubRelease[],
   currentVersion: string,
   assetName: string,
-): { release: GitHubRelease; version: string; asset: ReleaseAsset } | undefined {
+): ReleaseSelection {
+  const candidates = newerStableReleases(releases, currentVersion)
   let selected: { release: GitHubRelease; version: string; asset: ReleaseAsset } | undefined
+  let latestMissingVersion: string | undefined
+
+  for (const candidate of candidates) {
+    const asset = candidate.release.assets.find((entry) => entry.name === assetName)
+    if (asset === undefined) {
+      latestMissingVersion = pickNewerVersion(latestMissingVersion, candidate.version)
+      continue
+    }
+    if (selected === undefined || isNewerVersion(candidate.version, selected.version)) {
+      selected = { release: candidate.release, version: candidate.version, asset }
+    }
+  }
+
+  if (selected !== undefined) return { kind: 'update', ...selected }
+  if (latestMissingVersion !== undefined) {
+    return { kind: 'missing-asset', version: latestMissingVersion }
+  }
+  return { kind: 'current' }
+}
+
+function newerStableReleases(
+  releases: GitHubRelease[],
+  currentVersion: string,
+): { release: GitHubRelease; version: string }[] {
+  const result: { release: GitHubRelease; version: string }[] = []
   for (const release of releases) {
     if (release.draft || release.prerelease || !release.published_at) continue
     const version = parseStableReleaseTag(release.tag_name)
-    if (version === undefined || !isNewerVersion(version, currentVersion)) continue
-    const asset = release.assets.find((candidate) => candidate.name === assetName)
-    if (asset === undefined) continue
-    if (selected === undefined || isNewerVersion(version, selected.version)) {
-      selected = { release, version, asset }
+    if (version !== undefined && isNewerVersion(version, currentVersion)) {
+      result.push({ release, version })
     }
   }
-  return selected
+  return result
+}
+
+function pickNewerVersion(current: string | undefined, candidate: string): string {
+  if (current === undefined || isNewerVersion(candidate, current)) return candidate
+  return current
 }
 
 function parseStableReleaseTag(tag: string): string | undefined {
@@ -924,16 +982,30 @@ async function removeStaleSelfUpdateTemps(
   execBase: string,
   nowMs = Date.now(),
 ): Promise<void> {
-  const entries = await readdir(execDir).catch(() => undefined)
-  if (entries === undefined) return
   const escapedBase = execBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  // Match only exact generated temp names (`.<base>.panda-(dl|new)-<pid>-<12hex>`) so user files are never deleted.
-  const generatedTempPattern = new RegExp(
-    `^\\.${escapedBase}\\.panda-(?:dl|new)-\\d+-[0-9a-f]{12}$`,
+  // Match only exact generated temp and lock-init names so user files are never deleted.
+  const pattern = new RegExp(
+    `^\\.${escapedBase}\\.(?:panda-(?:dl|new)|panda-update-lock(?:\\.reclaim)?\\.init)-\\d+-[0-9a-f]{12}$`,
   )
+  await removeStaleMatchingFiles(execDir, pattern, nowMs)
+}
+
+async function removeStaleLockTemps(lockPath: string, nowMs = Date.now()): Promise<void> {
+  const escapedBase = path.basename(lockPath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(`^${escapedBase}(?:\\.reclaim)?\\.init-\\d+-[0-9a-f]{12}$`)
+  await removeStaleMatchingFiles(path.dirname(lockPath), pattern, nowMs)
+}
+
+async function removeStaleMatchingFiles(
+  dir: string,
+  pattern: RegExp,
+  nowMs: number,
+): Promise<void> {
+  const entries = await readdir(dir).catch(() => undefined)
+  if (entries === undefined) return
   for (const name of entries) {
-    if (!generatedTempPattern.test(name)) continue
-    const entryPath = path.join(execDir, name)
+    if (!pattern.test(name)) continue
+    const entryPath = path.join(dir, name)
     const info = await lstat(entryPath).catch(() => undefined)
     if (info !== undefined && info.isFile() && nowMs - info.mtimeMs > STALE_TEMP_MS) {
       await rm(entryPath, { force: true }).catch(() => {})
@@ -1393,24 +1465,24 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function packageManagerLockPath(
-  stablePackagePath: string,
-  locksDir?: string,
-  env?: Record<string, string | undefined>,
-): Promise<string> {
-  const pandabrewHome = env?.PANDABREW_HOME?.trim()
-  const dir =
-    locksDir ||
-    (pandabrewHome
-      ? path.join(pandabrewHome, 'locks')
-      : path.join(os.homedir(), '.pandabrew', 'locks'))
-  await mkdir(dir, { recursive: true })
-  const hash = createHash('sha256')
-    .update(path.resolve(stablePackagePath))
-    .digest('hex')
-    .slice(0, 16)
-  // Keep lock in a shared folder outside node_modules and TMPDIR so all updaters synchronize on it.
-  return path.join(dir, `self-update-${hash}.lock`)
+async function packageManagerLockPath(globalRoot: string, locksDir?: string): Promise<string> {
+  if (locksDir !== undefined && locksDir !== '') {
+    await mkdir(locksDir, { recursive: true })
+    const hash = createHash('sha256').update(path.resolve(globalRoot)).digest('hex').slice(0, 16)
+    return path.join(locksDir, `self-update-${hash}.lock`)
+  }
+  const parentDir = path.dirname(path.resolve(globalRoot))
+  // Prefer a lock sibling to the global root so all updaters targeting that install share one lock regardless of PANDABREW_HOME.
+  const parentWritable = await access(parentDir, fsConstants.W_OK)
+    .then(() => true)
+    .catch(() => false)
+  if (parentWritable) {
+    return path.join(parentDir, '.pandabrew-self-update.lock')
+  }
+  const fallbackDir = path.join(os.homedir(), '.pandabrew', 'locks')
+  await mkdir(fallbackDir, { recursive: true })
+  const hash = createHash('sha256').update(path.resolve(globalRoot)).digest('hex').slice(0, 16)
+  return path.join(fallbackDir, `self-update-${hash}.lock`)
 }
 
 async function resolvePackageManagerGlobalRoot(
@@ -1449,7 +1521,10 @@ function matchesGlobalPackageRoot(
   )
 }
 
-async function readOnDiskPackageVersion(packageJsonPath: string): Promise<string | undefined> {
+async function readOnDiskPackageVersion(
+  packageJsonPath: string,
+  expectedPackageName: string,
+): Promise<string | undefined> {
   const raw = await readFile(packageJsonPath, 'utf8').catch(() => undefined)
   if (raw === undefined) return undefined
   let json: unknown
@@ -1459,11 +1534,13 @@ async function readOnDiskPackageVersion(packageJsonPath: string): Promise<string
     return undefined
   }
   const parsed = PackageManifestSchema.safeParse(json)
-  return parsed.success ? parsed.data.version : undefined
+  if (!parsed.success || parsed.data.name !== expectedPackageName) return undefined
+  return parsed.data.version
 }
 
 async function verifyInstalledPackageVersion(
   packageJsonPath: string,
+  expectedPackageName: string,
   expectedVersion: string,
   commandLine: string,
 ): Promise<string> {
@@ -1491,11 +1568,11 @@ async function verifyInstalledPackageVersion(
   }
 
   const parsed = PackageManifestSchema.safeParse(json)
-  if (!parsed.success) {
+  if (!parsed.success || parsed.data.name !== expectedPackageName) {
     throw new PandaError(
       'SYSTEM_ERROR',
-      `${commandLine} finished, but ${packageJsonPath} has no valid version.`,
-      { hint, cause: parsed.error },
+      `${commandLine} finished, but ${packageJsonPath} is not a valid ${expectedPackageName} manifest.`,
+      { hint, cause: parsed.success ? undefined : parsed.error },
     )
   }
 

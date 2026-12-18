@@ -1550,7 +1550,14 @@ test('does not overwrite a newer standalone binary installed concurrently while 
   })
 
   // Assert
-  expect(outcome).toEqual({ status: 'current', method: 'binary', version: '0.3.0' })
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'binary',
+    version: '0.1.1',
+    code: 'CONFLICT',
+    message: `${binaryPath} changed while Pandabrew was downloading.`,
+    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+  })
   expect(await readFile(binaryPath, 'utf8')).toBe(newerBinaryContent)
   expect(await readdir(dir)).toEqual(['panda'])
 })
@@ -2377,7 +2384,7 @@ test('serializes concurrent stale-lock recovery without deleting a fresh lock or
 
   // Assert
   if (second.status === 'updated') {
-    expect(first).toEqual({ status: 'current', method: 'binary', version: '0.3.0' })
+    expect(first).toMatchObject({ status: 'failed', code: 'CONFLICT' })
     expect(second).toMatchObject({ version: '0.3.0' })
     expect(await readFile(binaryPath, 'utf8')).toBe(v030.script)
   } else {
@@ -2673,12 +2680,19 @@ test('refuses to replace a binary whose file identity changed to another executa
     })
   })
 
+  const invokedCommands: string[] = []
+  const runExec = async (command: string): Promise<ExecResult> => {
+    invokedCommands.push(command)
+    return { code: 0, stdout: '0.3.0\n', stderr: '' }
+  }
+
   // Act
   const outcome = await updateSelf({
     currentVersion: '0.1.1',
     install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
     reporter: silentReporter,
     releaseApiUrl: origin,
+    runExec,
   })
 
   // Assert
@@ -2690,6 +2704,8 @@ test('refuses to replace a binary whose file identity changed to another executa
     message: `${binaryPath} changed while Pandabrew was downloading.`,
     hint: 'Run `panda upgrade` again to verify and update the current binary.',
   })
+  // Never execute a destination binary whose file identity changed after download started.
+  expect(invokedCommands).not.toContain(binaryPath)
   expect(await readFile(binaryPath, 'utf8')).toBe('#!/bin/sh\necho "0.1.5"\n')
 })
 
@@ -2943,5 +2959,201 @@ test('recognizes custom PNPM_HOME global installations', async () => {
       'pandabrew',
       'package.json',
     ),
+  })
+})
+
+test('excludes Registry-managed Bin executables even when running under a different PANDABREW_HOME', async () => {
+  // Arrange
+  const root = await tempDir('detect-managed-other-home')
+  const otherHome = path.join(root, 'home-a')
+  const activePackagesDir = path.join(root, 'home-b', 'packages')
+  const managedBinDir = path.join(otherHome, 'packages', 'panda', '0.1.1', 'bin')
+  const otherReceiptsDir = path.join(otherHome, 'receipts')
+  await Promise.all([
+    mkdir(managedBinDir, { recursive: true }),
+    mkdir(otherReceiptsDir, { recursive: true }),
+  ])
+  const managedBin = await makeBin(managedBinDir, 'panda', '#!/bin/sh\necho 0.1.1\n')
+  await writeFile(path.join(otherReceiptsDir, 'panda.json'), JSON.stringify({ name: 'panda' }))
+
+  // Act
+  const detected = detectInstallation({
+    binaryTarget: 'darwin-arm64',
+    execPath: managedBin,
+    entryPath: undefined,
+    packagesDir: activePackagesDir,
+    env: { PANDABREW_HOME: path.join(root, 'home-b') },
+  })
+
+  // Assert
+  expect(detected).toEqual({ kind: 'local', reason: 'managed by a Package Receipt' })
+})
+
+test('serializes concurrent global package-manager updates across different PANDABREW_HOME values without downgrading', async () => {
+  // Arrange
+  const root = await tempDir('pm-cross-home-lock')
+  const globalRoot = path.join(root, 'lib', 'node_modules')
+  const pkgDir = path.join(globalRoot, 'pandabrew')
+  await mkdir(pkgDir, { recursive: true })
+  const packageJsonPath = path.join(pkgDir, 'package.json')
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version: '0.1.1' }))
+  const origin020 = await startServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ 'dist-tags': { latest: '0.2.0' } }))
+  })
+  const origin030 = await startServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ 'dist-tags': { latest: '0.3.0' } }))
+  })
+  const installedVersions: string[] = []
+  let activeInstalls = 0
+  let maxConcurrentInstalls = 0
+  const runExec = async (_command: string, args: string[]): Promise<ExecResult> => {
+    if (args[0] === 'root' && args[1] === '-g') {
+      return { code: 0, stdout: `${globalRoot}\n`, stderr: '' }
+    }
+    activeInstalls++
+    maxConcurrentInstalls = Math.max(maxConcurrentInstalls, activeInstalls)
+    const spec = args.find((arg) => arg.startsWith('pandabrew@')) ?? ''
+    const version = spec.slice('pandabrew@'.length)
+    await new Promise((resolve) => setTimeout(resolve, version === '0.3.0' ? 40 : 10))
+    await writeFile(packageJsonPath, JSON.stringify({ name: 'pandabrew', version }))
+    installedVersions.push(version)
+    activeInstalls--
+    return { code: 0, stdout: '', stderr: '' }
+  }
+
+  // Act
+  const [first, second] = await Promise.all([
+    updateSelf({
+      currentVersion: '0.1.1',
+      install: {
+        kind: 'package-manager',
+        manager: 'npm',
+        packageName: 'pandabrew',
+        packageJsonPath,
+      },
+      reporter: silentReporter,
+      npmRegistryUrl: origin030,
+      env: { PANDABREW_HOME: path.join(root, 'home-a') },
+      runExec,
+    }),
+    updateSelf({
+      currentVersion: '0.1.1',
+      install: {
+        kind: 'package-manager',
+        manager: 'npm',
+        packageName: 'pandabrew',
+        packageJsonPath,
+      },
+      reporter: silentReporter,
+      npmRegistryUrl: origin020,
+      env: { PANDABREW_HOME: path.join(root, 'home-b') },
+      runExec,
+    }),
+  ])
+
+  // Assert
+  expect(maxConcurrentInstalls).toBe(1)
+  if (first.status === 'updated' && second.status === 'current') {
+    expect(first.version).toBe('0.3.0')
+    expect(second.version).toBe('0.3.0')
+    expect(installedVersions).toEqual(['0.3.0'])
+  } else {
+    expect(second).toMatchObject({ status: 'updated', version: '0.2.0' })
+    expect(first).toMatchObject({ status: 'updated', version: '0.3.0' })
+    expect(installedVersions).toEqual(['0.2.0', '0.3.0'])
+  }
+  expect(JSON.parse(await readFile(packageJsonPath, 'utf8'))).toEqual({
+    name: 'pandabrew',
+    version: '0.3.0',
+  })
+})
+
+test('rejects a global package manifest whose package name is not pandabrew', async () => {
+  // Arrange
+  const root = await tempDir('pm-wrong-name')
+  const globalRoot = path.join(root, 'lib', 'node_modules')
+  const pkgDir = path.join(globalRoot, 'pandabrew')
+  await mkdir(pkgDir, { recursive: true })
+  const packageJsonPath = path.join(pkgDir, 'package.json')
+  await writeFile(packageJsonPath, JSON.stringify({ name: 'other-cli', version: '0.1.0' }))
+  const origin = await startServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ 'dist-tags': { latest: '0.2.0' } }))
+  })
+  const calls: string[] = []
+  const runExec = async (command: string, args: string[]): Promise<ExecResult> => {
+    calls.push(`${command} ${args.join(' ')}`)
+    if (args[0] === 'root' && args[1] === '-g') {
+      return { code: 0, stdout: `${globalRoot}\n`, stderr: '' }
+    }
+    return { code: 0, stdout: '', stderr: '' }
+  }
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: {
+      kind: 'package-manager',
+      manager: 'npm',
+      packageName: 'pandabrew',
+      packageJsonPath,
+    },
+    reporter: silentReporter,
+    npmRegistryUrl: origin,
+    runExec,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'failed',
+    method: 'npm',
+    version: '0.1.1',
+    code: 'SYSTEM_ERROR',
+    message: `Could not verify the installed Pandabrew version at ${packageJsonPath}.`,
+    hint: 'Check your global Pandabrew installation and try again.',
+  })
+  expect(calls).toEqual(['npm root -g'])
+})
+
+test('returns skipped instead of current when a newer stable Release lacks the binary for this architecture', async () => {
+  // Arrange
+  const dir = await tempDir('binary-missing-asset')
+  const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
+  const origin = await startServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(
+      JSON.stringify([
+        {
+          tag_name: 'v0.3.0',
+          draft: false,
+          prerelease: false,
+          published_at: '2026-01-03T00:00:00Z',
+          assets: [
+            {
+              name: 'panda-darwin-x64.gz',
+              size: 100,
+              browser_download_url: `${origin}/downloads/panda-darwin-x64.gz`,
+            },
+          ],
+        },
+      ]),
+    )
+  })
+
+  // Act
+  const outcome = await updateSelf({
+    currentVersion: '0.1.1',
+    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+    reporter: silentReporter,
+    releaseApiUrl: origin,
+  })
+
+  // Assert
+  expect(outcome).toEqual({
+    status: 'skipped',
+    version: '0.1.1',
+    reason: 'no darwin-arm64 binary published for 0.3.0',
   })
 })

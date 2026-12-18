@@ -1,6 +1,6 @@
 import { z } from 'incur'
 
-import { PandaError } from '../core/errors.ts'
+import { PandaError, errorMessage } from '../core/errors.ts'
 import { installPackage, uninstallPackage, upgradePackages } from '../features/install/install.ts'
 import type {
   InstallOutcome,
@@ -121,40 +121,45 @@ async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean })
     selfUpdateContext(runtime, tokenLookup.ok ? tokenLookup.token : undefined),
   )
 
+  const progress: UpgradeOutcome = { upgraded: [], current: [], skipped: [], failed: [] }
   let rawOutcome: UpgradeOutcome
   try {
     const registry = await openRegistry(runtime, tokenLookup)
-    rawOutcome = await upgradePackages(installContext(runtime, registry), [], forceOption)
+    rawOutcome = await upgradePackages(installContext(runtime, registry), [], {
+      ...forceOption,
+      progress,
+    })
   } catch (error) {
-    if (!(error instanceof PandaError)) throw error
-    if (error.code === 'CANCELLED') {
+    const pandaError =
+      error instanceof PandaError
+        ? error
+        : new PandaError('SYSTEM_ERROR', errorMessage(error), { cause: error })
+    const partial: UpgradeOutcome =
+      self.status === 'updated'
+        ? {
+            ...progress,
+            failed: suggestRerunOnManifestError(progress.failed, self.version),
+          }
+        : progress
+    if (pandaError.code === 'CANCELLED') {
       warnSelfUpdateFailure(runtime, self)
-      const message =
-        self.status === 'updated'
-          ? `Cancelled: Pandabrew was updated to ${self.version}; remaining Package upgrades stopped.`
-          : error.message
+      const message = formatCancelMessage(self, partial, pandaError.message)
       runtime.reporter.warn(message)
       process.exitCode = 130
       return {
         self,
         error: { code: 'CANCELLED' as const, message, hint: undefined },
-        upgraded: [],
-        current: [],
-        skipped: [],
-        failed: [],
+        ...partial,
       }
     }
     warnSelfUpdateFailure(runtime, self)
-    const hint = error.hint === undefined ? '' : ` ${error.hint}`
-    runtime.reporter.warn(`Packages not upgraded: ${error.message}${hint}`)
+    const hint = pandaError.hint === undefined ? '' : ` ${pandaError.hint}`
+    runtime.reporter.warn(`Packages not upgraded: ${pandaError.message}${hint}`)
     process.exitCode = 1
     return {
       self,
-      error: { code: error.code, message: error.message, hint: error.hint },
-      upgraded: [],
-      current: [],
-      skipped: [],
-      failed: [],
+      error: { code: pandaError.code, message: pandaError.message, hint: pandaError.hint },
+      ...partial,
     }
   }
 
@@ -167,6 +172,24 @@ async function runBareUpgrade(runtime: Runtime, forceOption: { force: boolean })
       : rawOutcome
   reportBareUpgradeSummary(runtime, self, outcome)
   return { self, ...outcome }
+}
+
+function formatCancelMessage(
+  self: SelfUpdateOutcome,
+  partial: UpgradeOutcome,
+  fallback: string,
+): string {
+  const upgradedCount = partial.upgraded.length
+  if (self.status === 'updated' && upgradedCount > 0) {
+    return `Cancelled: Pandabrew was updated to ${self.version} and ${upgradedCount} Package(s) were upgraded; remaining Package upgrades stopped.`
+  }
+  if (self.status === 'updated') {
+    return `Cancelled: Pandabrew was updated to ${self.version}; remaining Package upgrades stopped.`
+  }
+  if (upgradedCount > 0) {
+    return `Cancelled: ${upgradedCount} Package(s) upgraded before stopping.`
+  }
+  return fallback
 }
 
 function warnSelfUpdateFailure(runtime: Runtime, self: SelfUpdateOutcome): void {
