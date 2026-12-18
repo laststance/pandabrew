@@ -2247,10 +2247,12 @@ test('never treats an update lock owned by a live PID as stale even when older t
   const binaryPath = await makeBin(dir, 'panda', originalContent)
   const lockPath = path.join(dir, '.panda.panda-update-lock')
   const fifteenMinutesAgo = Date.now() - 15 * 60 * 1000
+  // Keep createdAt after system boot on freshly booted CI VMs so reboot-expiry does not reclaim this live lock.
+  const postBootTimestamp = Math.max(fifteenMinutesAgo, Date.now() - Math.floor(os.uptime() * 1000))
   const lockPayload = JSON.stringify({
     pid: process.pid,
     token: 'live-owner-token',
-    createdAt: fifteenMinutesAgo,
+    createdAt: postBootTimestamp,
   })
   await writeFile(lockPath, lockPayload)
   const oldDate = new Date(fifteenMinutesAgo)
