@@ -26,7 +26,7 @@ async function makeRuntime(env: Record<string, string | undefined>): Promise<Run
 test('forwards the GitHub token to self-update only when the Registry targets public GitHub', async () => {
   // Arrange
   const ghesRuntime = await makeRuntime({
-    PANDABREW_GITHUB_API_URL: 'https://github.enterprise.internal/api/v3',
+    PANDABREW_GITHUB_API_URL: 'https://github.enterprise.example/api/v3',
   })
   const publicRuntime = await makeRuntime({
     PANDABREW_GITHUB_API_URL: 'https://api.github.com/',
@@ -43,7 +43,7 @@ test('forwards the GitHub token to self-update only when the Registry targets pu
   expect(tokenForPublicGitHub('tok', '')).toBe('tok')
   expect(tokenForPublicGitHub('tok', 'https://api.github.com')).toBe('tok')
   expect(tokenForPublicGitHub('tok', 'https://api.github.com/')).toBe('tok')
-  expect(tokenForPublicGitHub('tok', 'https://github.enterprise.internal/api/v3')).toBeUndefined()
+  expect(tokenForPublicGitHub('tok', 'https://github.enterprise.example/api/v3')).toBeUndefined()
   expect(tokenForPublicGitHub('tok', 'http://127.0.0.1:4321')).toBeUndefined()
   expect(tokenForPublicGitHub('tok', 'not-a-valid-url')).toBeUndefined()
   expect(tokenForPublicGitHub('', undefined)).toBeUndefined()
@@ -61,7 +61,7 @@ test('preserves NO_REGISTRY precedence and reuses a failed TokenLookup without c
 
   const configuredRuntime = await makeRuntime({
     // Present in env to prove openRegistry reuses failedLookup instead of calling findToken again.
-    PANDABREW_GITHUB_TOKEN: 'should-not-be-read',
+    PANDABREW_GITHUB_TOKEN: 'unused',
   })
   await writeConfig(configuredRuntime.paths, { registry: 'you/my-apps' })
 

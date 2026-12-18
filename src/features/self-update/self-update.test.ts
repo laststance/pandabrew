@@ -671,9 +671,6 @@ test('fails fast without downloading when the executable folder is not writable'
   await mkdir(readonlyDir, { recursive: true })
   const binaryPath = await makeBin(readonlyDir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
   await chmod(readonlyDir, 0o555)
-  onTestFinished(async () => {
-    await chmod(readonlyDir, 0o755)
-  })
   let downloadCalls = 0
   const origin = await startServer((request, response) => {
     if (request.url === '/repos/laststance/pandabrew/releases?per_page=100') {
@@ -703,12 +700,17 @@ test('fails fast without downloading when the executable folder is not writable'
   })
 
   // Act
-  const outcome = await updateSelf({
-    currentVersion: '0.1.1',
-    install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
-    reporter: silentReporter,
-    releaseApiUrl: origin,
-  })
+  let outcome: Awaited<ReturnType<typeof updateSelf>>
+  try {
+    outcome = await updateSelf({
+      currentVersion: '0.1.1',
+      install: { kind: 'binary', target: 'darwin-arm64', executablePath: binaryPath },
+      reporter: silentReporter,
+      releaseApiUrl: origin,
+    })
+  } finally {
+    await chmod(readonlyDir, 0o755)
+  }
 
   // Assert
   expect(outcome).toEqual({
@@ -2531,9 +2533,9 @@ test('reclaims only generated self-update temp files older than 24 hours while p
   const dir = await tempDir('binary-stale-temps')
   const binaryPath = await makeBin(dir, 'panda', '#!/bin/sh\necho "0.1.1"\n')
   const oldDownload = path.join(dir, '.panda.panda-dl-12345-aabbccddeeff')
-  const oldStaged = path.join(dir, '.panda.panda-new-12345-001122334455')
+  const oldStaged = path.join(dir, '.panda.panda-new-12345-0a1b2c3d4e5f')
   const unrelatedBackup = path.join(dir, '.panda.panda-new-backup')
-  const activeDownload = path.join(dir, '.panda.panda-dl-67890-112233445566')
+  const activeDownload = path.join(dir, '.panda.panda-dl-67890-a1b2c3d4e5f6')
   const activeStaged = path.join(dir, '.panda.panda-new-67890-ffeeddccbbaa')
   await Promise.all([
     writeFile(oldDownload, 'stale dl'),
@@ -2593,7 +2595,7 @@ test('reclaims only generated self-update temp files older than 24 hours while p
     target: binaryPath,
   })
   expect((await readdir(dir)).sort()).toEqual([
-    '.panda.panda-dl-67890-112233445566',
+    '.panda.panda-dl-67890-a1b2c3d4e5f6',
     '.panda.panda-new-67890-ffeeddccbbaa',
     '.panda.panda-new-backup',
     'panda',

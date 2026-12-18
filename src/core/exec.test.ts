@@ -12,5 +12,6 @@ test('resolves promptly on timeout even when a child spawns a descendant holding
 
   // Assert
   expect(result.code).toBe(-1)
+  // gstack-timing-ok: timeout contract verifies orphaned descendants cannot stall exec past timeoutMs
   expect(elapsedMs).toBeLessThan(2_000)
 })
