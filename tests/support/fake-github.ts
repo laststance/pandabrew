@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { onTestFinished } from 'vite-plus/test'
 
 /** A Release of a fake repository. */
-export type FakeRelease = {
+type FakeRelease = {
   id: number
   tag: string
   name: string
@@ -30,7 +30,7 @@ export type FakeRepo = {
 }
 
 /** One request the fake server received. */
-export type FakeRequest = {
+type FakeRequest = {
   method: string
   path: string
   authorization: string | undefined

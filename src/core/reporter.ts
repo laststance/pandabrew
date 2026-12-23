@@ -1,5 +1,5 @@
 /** A progress bar for one download, upload or archive step. */
-export type Progress = {
+type Progress = {
   /** Reports the number of bytes handled so far. */
   update(doneBytes: number): void
   /** Replaces the bar with a finished line. */

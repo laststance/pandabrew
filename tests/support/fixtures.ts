@@ -22,7 +22,7 @@ export async function tempDir(label = 'test'): Promise<string> {
 }
 
 /** What {@link makeApp} writes into the bundle. */
-export type AppOptions = {
+type AppOptions = {
   /** `CFBundleShortVersionString`; left out of the `Info.plist` when `undefined`. */
   version?: string | undefined
   /** `CFBundleIdentifier`. */

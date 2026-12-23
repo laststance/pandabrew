@@ -55,7 +55,7 @@ const ReleaseSchema = z.object({
 })
 
 /** How to reach GitHub. Only `token` is needed outside of tests and GitHub Enterprise. */
-export type GitHubOptions = {
+type GitHubOptions = {
   token: string
   /** Base URL of the REST API. */
   apiUrl?: string | undefined
@@ -68,7 +68,7 @@ export type GitHubOptions = {
 }
 
 /** What Pandabrew needs to know about a repository. */
-export type RepoInfo = {
+type RepoInfo = {
   /** `owner/name`. */
   fullName: string
   private: boolean
@@ -78,7 +78,7 @@ export type RepoInfo = {
 }
 
 /** A text file of a repository, with the blob SHA an update has to name. */
-export type RepoFile = {
+type RepoFile = {
   text: string
   sha: string
 }

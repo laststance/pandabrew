@@ -10,7 +10,7 @@ import { PandaError } from '../../core/errors.ts'
 const HASH_CONCURRENCY = 8
 
 /** What {@link digestTree} learned about a set of files. */
-export type TreeDigest = {
+type TreeDigest = {
   /** `sha256:<hex>` over names, kinds, executable bits, link targets and file contents. */
   digest: string
   /** Sum of the sizes of all regular files. */

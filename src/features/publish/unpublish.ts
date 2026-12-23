@@ -25,7 +25,7 @@ export type UnpublishOptions = {
 }
 
 /** One Artifact removed (or planned for removal) by `panda unpublish`. */
-export type UnpublishedArtifact = ArtifactRef & {
+type UnpublishedArtifact = ArtifactRef & {
   arch: Arch
   size: number
   tag: string

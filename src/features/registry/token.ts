@@ -2,10 +2,10 @@ import { PandaError } from '../../core/errors.ts'
 import { exec } from '../../core/exec.ts'
 
 /** Where a GitHub token was found. Shown by `panda doctor`. */
-export type TokenSource = 'PANDABREW_GITHUB_TOKEN' | 'GH_TOKEN' | 'GITHUB_TOKEN' | 'gh auth token'
+type TokenSource = 'PANDABREW_GITHUB_TOKEN' | 'GH_TOKEN' | 'GITHUB_TOKEN' | 'gh auth token'
 
 /** A GitHub token and the place it came from. */
-export type FoundToken = {
+type FoundToken = {
   token: string
   source: TokenSource
 }

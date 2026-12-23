@@ -20,7 +20,7 @@ const TAR = '/usr/bin/tar'
 const ZSTD_LEVEL = 9
 
 /** Size and checksum of an archive file, as recorded in the Manifest. */
-export type ArchiveInfo = {
+type ArchiveInfo = {
   size: number
   /** Lower-case hex SHA-256 of the archive file. */
   sha256: string

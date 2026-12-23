@@ -25,7 +25,7 @@ const WRITE_ATTEMPTS = 3
 const PUBLISH_ATTEMPTS = 5
 
 /** What `panda publish` hands over once the archive is built. */
-export type PublishInput = {
+type PublishInput = {
   name: string
   version: string
   /** Replaces the Package's description when given. */
@@ -46,7 +46,7 @@ export type PublishInput = {
 }
 
 /** Callbacks invoked during {@link Registry.publishArtifact}. */
-export type PublishCallbacks = {
+type PublishCallbacks = {
   /** Called right before uploading an archive for the claimed Revision and asset name. */
   onAttempt?: (revision: number, assetFileName: string) => void
   /** Called with the number of bytes uploaded so far. */
@@ -65,7 +65,7 @@ export type ManifestSnapshot = {
 }
 
 /** The confirmed target handed to {@link Registry.unpublishArtifacts}. */
-export type UnpublishInput = {
+type UnpublishInput = {
   name: string
   /** Snapshot read before user confirmation; pins the SHA and initial Manifest. */
   snapshot: ManifestSnapshot
@@ -78,7 +78,7 @@ export type UnpublishInput = {
 }
 
 /** Result of {@link Registry.unpublishArtifacts}. */
-export type UnpublishRegistryResult = {
+type UnpublishRegistryResult = {
   removed: Artifact[]
   packageRemoved: boolean
   remaining: number
@@ -86,7 +86,7 @@ export type UnpublishRegistryResult = {
 }
 
 /** A Manifest that could not be read, reported by {@link Registry.listManifests} instead of failing the list. */
-export type ManifestProblem = {
+type ManifestProblem = {
   name: string
   message: string
 }

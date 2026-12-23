@@ -108,10 +108,10 @@ type GitHubRelease = z.infer<typeof GitHubReleaseSchema>
 type ReleaseAsset = z.infer<typeof ReleaseAssetSchema>
 
 /** Package managers that can install Pandabrew globally from npm. */
-export type PackageManager = 'npm' | 'pnpm' | 'bun'
+type PackageManager = 'npm' | 'pnpm' | 'bun'
 
 /** How this running `panda` process was installed on this Mac. */
-export type SelfInstall =
+type SelfInstall =
   | { kind: 'binary'; target: string; executablePath: string }
   | {
       kind: 'package-manager'
