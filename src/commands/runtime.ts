@@ -30,7 +30,7 @@ export type TokenLookup = { ok: true; token: string } | { ok: false; error: Pand
 const PUBLIC_GITHUB_API_ORIGIN = 'https://api.github.com'
 
 /** The part of incur's command context that the shared helpers use. */
-export type CommandContext = {
+type CommandContext = {
   /** Standard output is not a terminal: an agent or a pipe reads it. */
   agent: boolean
   /** `--json` or `--format` was given. */

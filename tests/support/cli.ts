@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { World } from './world.ts'
 
 /** What one run of the `panda` command line left behind. */
-export type CliResult = {
+type CliResult = {
   code: number
   stdout: string
   stderr: string

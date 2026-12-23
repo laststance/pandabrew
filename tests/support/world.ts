@@ -32,7 +32,7 @@ import { tempDir } from './fixtures.ts'
 export const REGISTRY = 'panda-tester/registry'
 
 /** A {@link MacSystem} whose running apps are decided by the test. */
-export type FakeSystem = MacSystem & {
+type FakeSystem = MacSystem & {
   /** Paths of the Apps that count as running. */
   running: Set<string>
   /** Paths of the Apps that were asked to quit, in order. */
@@ -44,7 +44,7 @@ export type FakeSystem = MacSystem & {
 }
 
 /** A {@link Prompter} that answers from a list and remembers the questions. */
-export type FakePrompter = Prompter & {
+type FakePrompter = Prompter & {
   /** The questions asked so far. */
   asked: string[]
 }

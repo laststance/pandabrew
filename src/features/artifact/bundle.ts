@@ -5,7 +5,7 @@ import { PandaError } from '../../core/errors.ts'
 import { exec } from '../../core/exec.ts'
 
 /** What Pandabrew needs to know about an App, read from its `Info.plist`. */
-export type AppInfo = {
+type AppInfo = {
   /** `CFBundleIdentifier`, used to ask a running App to quit. */
   bundleId: string | undefined
   /** `CFBundleShortVersionString`, or `CFBundleVersion` when the former is missing. */

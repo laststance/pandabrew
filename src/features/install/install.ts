@@ -37,7 +37,7 @@ export type InstallContext = {
 }
 
 /** Options shared by install, upgrade and uninstall. */
-export type ForceOption = {
+type ForceOption = {
   /** Replace files Pandabrew did not install and quit running Apps without asking. */
   force: boolean
 }
@@ -57,13 +57,13 @@ export type InstallOutcome = ArtifactRef & {
 }
 
 /** A Package that upgrade or outdated could not check. */
-export type SkippedPackage = {
+type SkippedPackage = {
   name: string
   reason: string
 }
 
 /** A Package that `panda upgrade` tried to upgrade and could not. */
-export type FailedPackage = {
+type FailedPackage = {
   name: string
   code: PandaErrorCode
   message: string
@@ -81,7 +81,7 @@ export type UpgradeOutcome = {
 }
 
 /** An installed Package for which the Registry has a newer Artifact. */
-export type OutdatedPackage = {
+type OutdatedPackage = {
   name: string
   /** The Artifact that is installed. */
   installed: ArtifactRef

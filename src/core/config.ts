@@ -12,7 +12,7 @@ const ConfigSchema = z.object({
 })
 
 /** Pandabrew's settings on this Mac (`~/.pandabrew/config.json`). */
-export type Config = z.infer<typeof ConfigSchema>
+type Config = z.infer<typeof ConfigSchema>
 
 /**
  * Reads Pandabrew's settings.

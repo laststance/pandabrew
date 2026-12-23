@@ -9,7 +9,7 @@ import { digestTree } from './digest.ts'
 import { combineArchs, readMachOArchs } from './macho.ts'
 
 /** An App found among the paths given to `panda publish`. */
-export type SourceApp = {
+type SourceApp = {
   /** File name of the bundle, such as `Rnote.app`. */
   name: string
   /** Absolute path with symlinks resolved. */
@@ -19,7 +19,7 @@ export type SourceApp = {
 }
 
 /** A Bin found among the paths given to `panda publish`. */
-export type SourceBin = {
+type SourceBin = {
   /** File name, which is also the command name. */
   name: string
   /** Absolute path with symlinks resolved. */
