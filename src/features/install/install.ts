@@ -160,17 +160,20 @@ export async function installPackage(
  *
  * @param context - Registry, Receipts, system access and reporting.
  * @param names - Packages to upgrade; all installed Packages when empty.
- * @param options - `force` quits running Apps without asking.
+ * @param options - `force` quits running Apps without asking. `ask` lists what would be upgraded and
+ *   asks before anything changes; it has no effect with `force` or when nobody can answer.
  * @returns The upgraded Packages, those already current, and those that could not be checked.
  * @throws PandaError `NOT_INSTALLED` when a named Package is not installed.
+ * @throws PandaError `CANCELLED` when the user says no.
  */
 export async function upgradePackages(
   context: InstallContext,
   names: string[],
-  options: ForceOption & { progress?: UpgradeOutcome },
+  options: ForceOption & { ask?: boolean; progress?: UpgradeOutcome },
 ): Promise<UpgradeOutcome> {
   const receipts = await selectReceipts(context, names)
   const checks = await checkForUpdates(context, receipts)
+  await confirmUpgrades(context, checks, options)
 
   const outcome: UpgradeOutcome = options.progress ?? {
     upgraded: [],
@@ -368,6 +371,32 @@ async function checkForUpdates(
       }
     }),
   )
+}
+
+/**
+ * Lists what an upgrade of every Package would change and asks whether to go ahead.
+ *
+ * Nothing outdated means no question. Without a terminal the upgrade goes ahead, as `brew upgrade` does:
+ * replacing files Pandabrew did not install and quitting running Apps still need consent of their own.
+ */
+async function confirmUpgrades(
+  context: Pick<InstallContext, 'prompter' | 'reporter'>,
+  checks: UpdateCheck[],
+  options: ForceOption & { ask?: boolean },
+): Promise<void> {
+  if (options.ask !== true || options.force || context.prompter === undefined) return
+  const planned = checks.flatMap(({ receipt, latest }) =>
+    latest === undefined
+      ? []
+      : [
+          `${receipt.name} ${formatVersion(receipt.version, receipt.revision)} → ${formatVersion(latest.version, latest.revision)}`,
+        ],
+  )
+  if (planned.length === 0) return
+  context.reporter.step('Packages to upgrade')
+  for (const line of planned) context.reporter.note(line)
+  if (!(await context.prompter.confirm('Upgrade them?')))
+    throw new PandaError('CANCELLED', 'Cancelled: no Package was upgraded.')
 }
 
 /** Where the Apps and Bins of one Artifact go on this Mac. */

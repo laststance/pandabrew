@@ -360,7 +360,7 @@ test('rejects a Manifest written with a schema this version does not know', () =
 
   // Assert
   expect(error.code).toBe('INVALID_MANIFEST')
-  expect(error.hint).toBe('It may have been written by a newer Pandabrew. Run `panda --update`.')
+  expect(error.hint).toBe('It may have been written by a newer Pandabrew. Run `panda update`.')
 })
 
 test('rejects a Manifest stored under the name of another Package', () => {

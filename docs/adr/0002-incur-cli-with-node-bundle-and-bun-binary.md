@@ -1,6 +1,6 @@
 # The CLI is built on incur and ships as a Node bundle and a Bun binary
 
-`panda` is defined with incur (wevm), and one source tree ships two ways: a bundle for Node 24+ on npm, and a standalone executable compiled with Bun for `install.sh`, so a Mac without Node can still install it. incur gives `--json` output, shell completions, agent skills and `--update` for free; it is still 0.x, so its version is pinned and only `src/cli.ts` and `src/commands/` import it. Every other module must run unchanged on both Node and Bun.
+`panda` is defined with incur (wevm), and one source tree ships two ways: a bundle for Node 24+ on npm, and a standalone executable compiled with Bun for `install.sh`, so a Mac without Node can still install it. incur gives `--json` output, shell completions and agent skills for free; it is still 0.x, so its version is pinned and only `src/cli.ts` and `src/commands/` import it. Every other module must run unchanged on both Node and Bun.
 
 ## Considered Options
 

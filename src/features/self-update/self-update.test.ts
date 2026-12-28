@@ -21,7 +21,6 @@ import { gzipSync } from 'node:zlib'
 
 import { expect, onTestFinished, test } from 'vite-plus/test'
 
-import { isBareUpgradeInvocation } from '../../cli.ts'
 import type { ExecResult } from '../../core/exec.ts'
 import { silentReporter } from '../../core/reporter.ts'
 import type { Reporter } from '../../core/reporter.ts'
@@ -299,38 +298,6 @@ test('detects global npm, pnpm, and bun installs while classifying project-local
 
   // Assert
   expect(results).toEqual(cases.map((entry) => entry.expected))
-})
-
-test('recognizes bare upgrade invocations and leaves targeted or meta invocations untouched', () => {
-  // Arrange
-  const bareCases = [
-    ['upgrade'],
-    ['upgrade', '-f'],
-    ['upgrade', '--force'],
-    ['upgrade', '--format', 'json'],
-    ['upgrade', '--format=json'],
-    ['--json', 'upgrade'],
-    ['upgrade', '--full-output'],
-  ]
-  const nonBareCases = [
-    ['upgrade', 'tableminus'],
-    ['upgrade', '--', 'tableminus'],
-    ['upgrade', '--help'],
-    ['upgrade', '-h'],
-    ['upgrade', '--update'],
-    ['--update'],
-    ['--incur-update-check'],
-    ['list'],
-    [],
-  ]
-
-  // Act
-  const bareResults = bareCases.map((argv) => isBareUpgradeInvocation(argv))
-  const nonBareResults = nonBareCases.map((argv) => isBareUpgradeInvocation(argv))
-
-  // Assert
-  expect(bareResults).toEqual(bareCases.map(() => true))
-  expect(nonBareResults).toEqual(nonBareCases.map(() => false))
 })
 
 test('updates a standalone binary atomically while keeping its pandabrew symlink intact and cleaning up temp files', async () => {
@@ -1559,7 +1526,7 @@ test('does not overwrite a newer standalone binary installed concurrently while 
     version: '0.1.1',
     code: 'CONFLICT',
     message: `${binaryPath} changed while Pandabrew was downloading.`,
-    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+    hint: 'Run `panda update` again to verify and update the current binary.',
   })
   expect(await readFile(binaryPath, 'utf8')).toBe(newerBinaryContent)
   expect(await readdir(dir)).toEqual(['panda'])
@@ -1832,7 +1799,7 @@ test('stops pagination when the GitHub releases endpoint returns more than the p
   expect(pageCount).toBe(20)
 })
 
-test('skips self-update when disabled via PANDABREW_NO_SELF_UPDATE or running from a local install', async () => {
+test('reads PANDABREW_NO_SELF_UPDATE as off for 0, false and empty, and never updates a local build', async () => {
   // Arrange
   const envCases = [
     { env: { PANDABREW_NO_SELF_UPDATE: '1' }, disabled: true },
@@ -1845,17 +1812,6 @@ test('skips self-update when disabled via PANDABREW_NO_SELF_UPDATE or running fr
 
   // Act
   const disabledFlags = envCases.map((entry) => isSelfUpdateDisabled(entry.env))
-  const byEnv = await updateSelf({
-    currentVersion: '0.1.1',
-    install: {
-      kind: 'package-manager',
-      manager: 'npm',
-      packageName: 'pandabrew',
-      packageJsonPath: '/opt/homebrew/lib/node_modules/pandabrew/package.json',
-    },
-    reporter: silentReporter,
-    env: { PANDABREW_NO_SELF_UPDATE: '1' },
-  })
   const byLocal = await updateSelf({
     currentVersion: '0.1.1',
     install: { kind: 'local', reason: 'running from a local build' },
@@ -1865,11 +1821,6 @@ test('skips self-update when disabled via PANDABREW_NO_SELF_UPDATE or running fr
 
   // Assert
   expect(disabledFlags).toEqual(envCases.map((entry) => entry.disabled))
-  expect(byEnv).toEqual({
-    status: 'skipped',
-    version: '0.1.1',
-    reason: 'disabled by PANDABREW_NO_SELF_UPDATE',
-  })
   expect(byLocal).toEqual({
     status: 'skipped',
     version: '0.1.1',
@@ -1934,7 +1885,7 @@ test('fails with SYSTEM_ERROR and leaves the destination untouched when the on-d
     version: '0.1.1',
     code: 'SYSTEM_ERROR',
     message: `Could not verify the current binary at ${failingBinary} before replacing it.`,
-    hint: 'Check that the file is Pandabrew and run `panda upgrade` again.',
+    hint: 'Check that the file is Pandabrew and run `panda update` again.',
   })
   expect(garbageOutcome).toEqual({
     status: 'failed',
@@ -1942,7 +1893,7 @@ test('fails with SYSTEM_ERROR and leaves the destination untouched when the on-d
     version: '0.1.1',
     code: 'SYSTEM_ERROR',
     message: `Could not verify the current binary at ${garbageBinary} before replacing it.`,
-    hint: 'Check that the file is Pandabrew and run `panda upgrade` again.',
+    hint: 'Check that the file is Pandabrew and run `panda update` again.',
   })
   expect(await readFile(failingBinary, 'utf8')).toBe(failingOriginal)
   expect(await readFile(garbageBinary, 'utf8')).toBe(garbageOriginal)
@@ -2301,7 +2252,7 @@ test('never treats an update lock owned by a live PID as stale even when older t
     version: '0.1.1',
     code: 'SYSTEM_ERROR',
     message: `Timed out waiting for another Pandabrew update writing ${binaryPath}.`,
-    hint: `Wait a moment and run \`panda upgrade\` again, or remove ${lockPath} if no update is running.`,
+    hint: `Wait a moment and run \`panda update\` again, or remove ${lockPath} if no update is running.`,
   })
   expect(await readFile(lockPath, 'utf8')).toBe(lockPayload)
   expect(await readFile(binaryPath, 'utf8')).toBe(originalContent)
@@ -2462,7 +2413,7 @@ test('aborts commit and preserves the update lock if another owner replaced its 
     version: '0.1.1',
     code: 'SYSTEM_ERROR',
     message: `Lost update lock for ${binaryPath} before committing.`,
-    hint: 'Run `panda upgrade` again.',
+    hint: 'Run `panda update` again.',
   })
   expect(await readFile(binaryPath, 'utf8')).toBe('#!/bin/sh\necho "0.1.1"\n')
   expect(await readFile(lockPath, 'utf8')).toBe(foreignPayload)
@@ -2707,7 +2658,7 @@ test('refuses to replace a binary whose file identity changed to another executa
     version: '0.1.1',
     code: 'CONFLICT',
     message: `${binaryPath} changed while Pandabrew was downloading.`,
-    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+    hint: 'Run `panda update` again to verify and update the current binary.',
   })
   // Never execute a destination binary whose file identity changed after download started.
   expect(invokedCommands).not.toContain(binaryPath)
@@ -2920,7 +2871,7 @@ test('refuses to replace a binary modified in place during release lookup', asyn
     version: '0.1.1',
     code: 'CONFLICT',
     message: `${binaryPath} changed while Pandabrew was downloading.`,
-    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+    hint: 'Run `panda update` again to verify and update the current binary.',
   })
   expect(await readFile(binaryPath, 'utf8')).toBe('#!/bin/sh\necho "0.1.5" # rewritten in place\n')
 })
@@ -3492,7 +3443,7 @@ test('reclaims a lock created before system boot even when its PID is alive, and
     version: '0.1.1',
     code: 'CONFLICT',
     message: `${binaryPath} changed while Pandabrew was downloading.`,
-    hint: 'Run `panda upgrade` again to verify and update the current binary.',
+    hint: 'Run `panda update` again to verify and update the current binary.',
   })
   expect(await readFile(binaryPath, 'utf8')).toBe(
     '#!/bin/sh\necho "0.3.0" # replaced mid-version\n',

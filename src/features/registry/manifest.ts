@@ -405,7 +405,7 @@ export function parseManifest(text: string, name: string): Manifest {
     const issue = parsed.error.issues[0]
     const where = issue === undefined ? '' : ` (${issue.path.join('.')}: ${issue.message})`
     throw new PandaError('INVALID_MANIFEST', `The Manifest of ${name} is not valid${where}.`, {
-      hint: 'It may have been written by a newer Pandabrew. Run `panda --update`.',
+      hint: 'It may have been written by a newer Pandabrew. Run `panda update`.',
     })
   }
   if (parsed.data.name !== name) {

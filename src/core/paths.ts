@@ -7,6 +7,8 @@ export type PandaPaths = {
   home: string
   /** The file that holds the registered Registry. */
   configFile: string
+  /** Its modification time says when Pandabrew last looked for a newer version of itself. */
+  updateCheckFile: string
   /** One Receipt file per installed Package. */
   receiptsDir: string
   /** The executables of installed Bins, by Package and version. */
@@ -50,6 +52,7 @@ export function resolvePaths(
   return {
     home,
     configFile: path.join(home, 'config.json'),
+    updateCheckFile: path.join(home, 'last-update-check'),
     receiptsDir: path.join(home, 'receipts'),
     packagesDir: path.join(home, 'packages'),
     tmpDir: path.join(home, 'tmp'),
