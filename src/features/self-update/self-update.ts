@@ -122,7 +122,7 @@ type SelfInstall =
     }
   | { kind: 'local'; reason: string }
 
-/** What happened when `panda upgrade` checked for a newer Pandabrew. */
+/** What happened when Pandabrew checked for a newer version of itself. */
 export type SelfUpdateOutcome =
   | {
       status: 'updated'
@@ -301,8 +301,8 @@ export function detectInstallation(input: {
 /**
  * Checks whether the user disabled automatic Pandabrew self-updates via `PANDABREW_NO_SELF_UPDATE`.
  *
- * Called at the start of `updateSelf` so CI jobs and automated tests can isolate Package upgrades
- * from Pandabrew self-update network calls.
+ * Called by `panda upgrade` before its automatic update, so CI jobs and automated tests can isolate
+ * Package upgrades from self-update network calls. `panda update` was asked for and ignores it.
  *
  * @param env - Environment variables to inspect.
  * @returns `true` when `PANDABREW_NO_SELF_UPDATE` is set to anything other than `""`, `"0"`, or `"false"`.
@@ -321,9 +321,9 @@ export function isSelfUpdateDisabled(env: Record<string, string | undefined>): b
 /**
  * Checks for and applies a Pandabrew self-update matching how the CLI was installed.
  *
- * Called by `panda upgrade` when no Package names are given. Never throws an expected
- * failure: errors are caught and returned as `{ status: 'failed', ... }` so Package
- * upgrades still proceed afterwards.
+ * Called by `panda update`, and by `panda upgrade` when the last check is a day old. Never
+ * throws an expected failure: errors are caught and returned as `{ status: 'failed', ... }`
+ * so Package upgrades still proceed afterwards.
  *
  * @param context - Current version, detected installation kind, reporter, and overrides.
  * @returns Whether Pandabrew was updated, already current, skipped, or failed.
@@ -334,14 +334,6 @@ export function isSelfUpdateDisabled(env: Record<string, string | undefined>): b
  * ```
  */
 export async function updateSelf(context: SelfUpdateContext): Promise<SelfUpdateOutcome> {
-  if (isSelfUpdateDisabled(context.env ?? {})) {
-    return {
-      status: 'skipped',
-      version: context.currentVersion,
-      reason: 'disabled by PANDABREW_NO_SELF_UPDATE',
-    }
-  }
-
   if (context.install.kind === 'local') {
     return {
       status: 'skipped',
@@ -380,7 +372,7 @@ async function updateBinary(
   const initialIdentity = await readFileIdentity(install.executablePath)
   if (initialIdentity === undefined) {
     throw new PandaError('SYSTEM_ERROR', `Could not inspect ${install.executablePath}.`, {
-      hint: 'Check that the Pandabrew binary exists and run `panda upgrade` again.',
+      hint: 'Check that the Pandabrew binary exists and run `panda update` again.',
     })
   }
   const userAgent = `pandabrew/${context.currentVersion}`
@@ -464,7 +456,7 @@ async function updateBinary(
           throw new PandaError(
             'SYSTEM_ERROR',
             `Could not verify the current binary at ${install.executablePath} before replacing it.`,
-            { hint: 'Check that the file is Pandabrew and run `panda upgrade` again.' },
+            { hint: 'Check that the file is Pandabrew and run `panda update` again.' },
           )
         }
         if (!isNewerVersion(selected.version, onDiskVersion)) {
@@ -476,7 +468,7 @@ async function updateBinary(
           throw new PandaError(
             'SYSTEM_ERROR',
             'Staged Pandabrew binary changed after verification.',
-            { hint: 'Run `panda upgrade` again.' },
+            { hint: 'Run `panda update` again.' },
           )
         }
         await verifyLock()
@@ -1126,7 +1118,7 @@ async function assertDestinationUnchanged(
 ): Promise<void> {
   if (!sameFileIdentity(await readFileIdentity(executablePath), initialIdentity)) {
     throw new PandaError('CONFLICT', `${executablePath} changed while Pandabrew was downloading.`, {
-      hint: 'Run `panda upgrade` again to verify and update the current binary.',
+      hint: 'Run `panda update` again to verify and update the current binary.',
     })
   }
 }
@@ -1423,7 +1415,7 @@ async function withUpdateLock<T>(
       throw new PandaError(
         'SYSTEM_ERROR',
         `Lost update lock for ${targetPath} before committing.`,
-        { hint: 'Run `panda upgrade` again.' },
+        { hint: 'Run `panda update` again.' },
       )
     }
   }
@@ -1469,7 +1461,7 @@ async function acquireUpdateLock(
         'SYSTEM_ERROR',
         `Timed out waiting for another Pandabrew update writing ${targetPath}.`,
         {
-          hint: `Wait a moment and run \`panda upgrade\` again, or remove ${lockPath} if no update is running.`,
+          hint: `Wait a moment and run \`panda update\` again, or remove ${lockPath} if no update is running.`,
         },
       )
     }

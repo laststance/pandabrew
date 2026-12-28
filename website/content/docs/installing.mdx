@@ -18,17 +18,24 @@ Of the Artifacts that match, Pandabrew takes the last one this Mac can run. It d
 
 It then writes a **Receipt**: the record that this Mac has that Artifact.
 
-## Upgrade
+## Update and upgrade
+
+The two commands work as they do in Homebrew: `update` is for Pandabrew itself, `upgrade` is for your Packages.
 
 ```sh
+panda update       # update Pandabrew itself
 panda outdated     # which installed Packages have a newer Artifact
-panda upgrade      # update Pandabrew and move every installed Package to the latest Artifact
+panda upgrade      # move every installed Package to the latest Artifact
 panda upgrade tableminus
 ```
 
-Without arguments, `panda upgrade` checks for a newer version of Pandabrew first and updates it (the standalone binary from GitHub Releases, or a global install through npm, pnpm or Bun) before upgrading installed Packages. Pandabrew updates itself even when no Registry is registered yet or the Registry cannot be reached. Naming Packages upgrades only those Packages. Set `PANDABREW_NO_SELF_UPDATE=1` to skip updating Pandabrew during `panda upgrade`, or run `panda --update` to update only Pandabrew.
+`panda update` replaces the standalone binary with the one from GitHub Releases, or updates a global install through npm, pnpm or Bun. It changes no Package, but says how many are outdated. It also works before a Registry is registered.
 
-When Pandabrew or one Package cannot be updated (its App is running and nobody can be asked, say), the other Packages are upgraded all the same. The result lists Pandabrew under `self`, any Registry error under `error`, and any failed Package under `failed`, and the command exits with 1.
+`panda upgrade` first looks for a newer Pandabrew and installs it when the last check was more than 24 hours ago, also when you name Packages. A check that finds nothing newer counts too. Set `PANDABREW_NO_SELF_UPDATE=1` to turn this off. If Pandabrew cannot be updated, you get a warning and the Packages are upgraded all the same.
+
+Without names, `panda upgrade` lists what it would upgrade and asks once before it starts. `--yes` (`-y`) skips that question, and a script is not asked.
+
+When one Package cannot be upgraded (its App is running and nobody can be asked, say), the others are upgraded all the same. The result lists the update of Pandabrew under `self` if there was one, any Registry error under `error`, and any failed Package under `failed`, and an error or a failed Package makes the command exit with 1.
 
 Upgrading follows whatever was published last, also back to an older Version.
 

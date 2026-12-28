@@ -452,6 +452,79 @@ test('refuses to quit a running App when nobody can be asked, and leaves it as i
   expect(await installedNote(world)).toBe('first\n')
 })
 
+test('shows what would be upgraded and changes nothing when the answer is no', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  const prompter = fakePrompter(false)
+
+  // Act
+  const error = await pandaErrorOf(
+    upgradePackages(world.installContext({ prompter }), [], { force: false, ask: true }),
+  )
+
+  // Assert
+  expect(prompter.asked).toEqual(['Upgrade them?'])
+  expect(error.code).toBe('CANCELLED')
+  expect(error.message).toBe('Cancelled: no Package was upgraded.')
+  expect(await installedNote(world)).toBe('first\n')
+})
+
+test('upgrades every outdated Package after one yes', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+  const prompter = fakePrompter(true)
+
+  // Act
+  const outcome = await upgradePackages(world.installContext({ prompter }), [], {
+    force: false,
+    ask: true,
+  })
+
+  // Assert
+  expect(prompter.asked).toEqual(['Upgrade them?'])
+  expect(outcome.upgraded.map((entry) => entry.artifact)).toEqual(['1.1.0'])
+  expect(await installedNote(world)).toBe('second\n')
+})
+
+test('asks nothing when every Package has the latest Artifact', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  const prompter = fakePrompter()
+
+  // Act
+  const outcome = await upgradePackages(world.installContext({ prompter }), [], {
+    force: false,
+    ask: true,
+  })
+
+  // Assert
+  expect(prompter.asked).toEqual([])
+  expect(outcome.current).toEqual(['hello'])
+})
+
+test('upgrades without the question in a script, where nobody can answer', async () => {
+  // Arrange
+  const world = await createWorld()
+  await publishHello(world, '1.0.0', 'first\n')
+  await installPackage(world.installContext(), { name: 'hello' }, { force: false })
+  await publishHello(world, '1.1.0', 'second\n')
+
+  // Act
+  const outcome = await upgradePackages(world.installContext(), [], { force: false, ask: true })
+
+  // Assert
+  expect(outcome.upgraded.map((entry) => entry.artifact)).toEqual(['1.1.0'])
+  expect(await installedNote(world)).toBe('second\n')
+})
+
 test('upgrades again without a question after an upgrade that stopped between two Bins', async () => {
   // Arrange
   const world = await createWorld()
@@ -1289,9 +1362,9 @@ test('upgrades the rest and says to update Pandabrew when the Manifest of one Pa
     [
       'aaa',
       'INVALID_MANIFEST',
-      'It may have been written by a newer Pandabrew. Run `panda --update`.',
+      'It may have been written by a newer Pandabrew. Run `panda update`.',
     ],
   ])
   expect(report.skipped.map((entry) => entry.name)).toEqual(['aaa'])
-  expect(report.skipped[0]?.reason.endsWith('Run `panda --update`.')).toBe(true)
+  expect(report.skipped[0]?.reason.endsWith('Run `panda update`.')).toBe(true)
 })

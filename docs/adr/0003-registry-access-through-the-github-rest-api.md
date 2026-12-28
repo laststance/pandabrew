@@ -4,5 +4,5 @@ Pandabrew never clones a Registry. It reads Manifests with the repository conten
 
 ## Consequences
 
-- Every command that reads the Registry needs the network; there is no offline copy and no `panda update` step.
+- Every command that reads the Registry needs the network; there is no offline copy. `panda update` updates Pandabrew itself; it has no Registry data to refresh.
 - Listing every Package costs one request per Manifest, which is fine for a personal Registry and would need an index file for a large one.

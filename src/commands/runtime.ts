@@ -24,7 +24,7 @@ import type { SelfUpdateContext } from '../features/self-update/self-update.ts'
 /** The root CLI that every `register…` function adds its commands to. */
 export type PandaCli = Cli.Cli
 
-/** Result of looking up a GitHub token once so bare `panda upgrade` never runs `gh auth token` twice. */
+/** Result of looking up a GitHub token once so `panda upgrade` never runs `gh auth token` twice. */
 export type TokenLookup = { ok: true; token: string } | { ok: false; error: PandaError }
 
 const PUBLIC_GITHUB_API_ORIGIN = 'https://api.github.com'
@@ -197,7 +197,7 @@ export function tokenForPublicGitHub(
 /**
  * Looks up a GitHub token without throwing when none is configured.
  *
- * Used by bare `panda upgrade` so Pandabrew self-updates can run before a Registry or token
+ * Used by `panda update` and `panda upgrade` so Pandabrew self-updates can run before a Registry or token
  * is configured, while still letting `openRegistry` reuse either the resolved token or the
  * `NO_TOKEN` failure so `gh auth token` runs at most once per command.
  *
