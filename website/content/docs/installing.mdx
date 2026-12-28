@@ -14,7 +14,7 @@ panda install tableminus@1.0.0_1    # one exact Artifact
 Of the Artifacts that match, Pandabrew takes the last one this Mac can run. It downloads the Artifact, compares it with the checksum in the Manifest, and then:
 
 - puts each **App** into `/Applications`;
-- puts each **Bin** into `~/.pandabrew/packages` and links it into `~/.local/bin`, which has to be on your `PATH`.
+- puts each **Bin** into `~/.config/.pandabrew/packages` and links it into `~/.local/bin`, which has to be on your `PATH`.
 
 It then writes a **Receipt**: the record that this Mac has that Artifact.
 
@@ -50,18 +50,18 @@ Pandabrew replaces only what it installed itself without asking. For everything 
 | You put a file of your own where the link of a Bin was       | asks whether to replace it | stops; needs `--force`      |
 | The App to replace or remove is running                      | asks whether to quit it    | stops; needs `--force`      |
 
-Whatever is replaced goes to the Trash, not away. If the Trash cannot take an App, the App is kept in `~/.pandabrew/replaced` and `panda doctor` reminds you of it. A running App is asked to quit the way Cmd-Q does, and is opened again after an upgrade. An App that stays open, for example because it asks whether to save, is left alone and the command stops; only `--force` ends it.
+Whatever is replaced goes to the Trash, not away. If the Trash cannot take an App, the App is kept in `~/.config/.pandabrew/replaced` and `panda doctor` reminds you of it. A running App is asked to quit the way Cmd-Q does, and is opened again after an upgrade. An App that stays open, for example because it asks whether to save, is left alone and the command stops; only `--force` ends it.
 
 `--force` (`-f`) answers yes to these questions and also reinstalls a Package that is already installed.
 
 ## Where things go
 
-| What                              | Where           | Change it with        |
-| --------------------------------- | --------------- | --------------------- |
-| Apps                              | `/Applications` | `PANDABREW_APP_DIR`   |
-| Links to Bins                     | `~/.local/bin`  | `PANDABREW_BIN_DIR`   |
-| Settings, Receipts, files of Bins | `~/.pandabrew`  | `PANDABREW_HOME`      |
-| Replaced files                    | the Trash       | `PANDABREW_TRASH_DIR` |
+| What                              | Where                  | Change it with        |
+| --------------------------------- | ---------------------- | --------------------- |
+| Apps                              | `/Applications`        | `PANDABREW_APP_DIR`   |
+| Links to Bins                     | `~/.local/bin`         | `PANDABREW_BIN_DIR`   |
+| Settings, Receipts, files of Bins | `~/.config/.pandabrew` | `PANDABREW_HOME`      |
+| Replaced files                    | the Trash              | `PANDABREW_TRASH_DIR` |
 
 ## Gatekeeper
 

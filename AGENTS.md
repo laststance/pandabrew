@@ -36,7 +36,7 @@ Pandabrew is a macOS CLI (`panda`) that installs a user's own builds from a priv
 - The Manifest is written last in a Publish and updated or deleted first in `panda unpublish`; `install` must never see a half-published Artifact or a deleted Release.
 - Nothing Pandabrew did not install is replaced without the user's yes or `--force`, and what is replaced goes to the Trash, not away.
 - A path in the Bin folder is Pandabrew's only while it still is the link Pandabrew made (`isOwnLink`); a Receipt that names it is not enough.
-- An App that is being replaced waits in `~/.pandabrew/replaced`, never in the work folder: no cleanup may be able to delete it.
+- An App that is being replaced waits in `~/.config/.pandabrew/replaced`, never in the work folder: no cleanup may be able to delete it.
 - Every result that names an Artifact carries `version`, `revision` and `artifact` (`artifactRef`). Release tags are `<name>@<version>[_<revision>]`.
 - Feature code throws `PandaError` with a code and, where the user can do something, a hint. It never prints: it reports through `Reporter`.
 - The npm package has no runtime dependencies: everything is bundled, so dependencies stay in `devDependencies`.

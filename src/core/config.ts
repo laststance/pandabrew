@@ -11,7 +11,7 @@ const ConfigSchema = z.object({
   registry: z.string().optional(),
 })
 
-/** Pandabrew's settings on this Mac (`~/.pandabrew/config.json`). */
+/** Pandabrew's settings on this Mac (`~/.config/.pandabrew/config.json`). */
 type Config = z.infer<typeof ConfigSchema>
 
 /**
