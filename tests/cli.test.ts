@@ -986,6 +986,7 @@ test('panda update updates Pandabrew, leaves Packages alone and lists the outdat
         latest: { version: '0.2.0', revision: 0, artifact: '0.2.0' },
       },
     ],
+    skipped: [],
   })
   expect((await exec(path.join(world.paths.binDir, 'hello'), [])).stdout).toBe('one\n')
 })
@@ -1028,6 +1029,60 @@ test('panda update tells a person that Pandabrew is current and how to upgrade o
     'You have 1 outdated Package installed. Upgrade with `panda upgrade` or list with `panda outdated`.',
   )
 })
+
+test('panda update names a Package it could not check and does not send the user in a circle after an update', async () => {
+  // Arrange
+  const world = await withRegistry(await createWorld())
+  const bin = await makeBin(world.buildDir, 'hello', '#!/bin/sh\necho one\n')
+  await world.publish([bin], { version: '0.1.0' })
+  await panda(world, ['install', 'hello'])
+  const manifest = JSON.parse(world.repo.files.get('packages/hello.json') ?? '') as {
+    artifacts: Record<string, unknown>[]
+  }
+  manifest.artifacts.push({ ...manifest.artifacts[0], version: '0.2.0', arch: 'arm64e' })
+  world.repo.files.set('packages/hello.json', JSON.stringify(manifest))
+  const current = await createUpdatableCli(world, 'current')
+  const outdated = await createUpdatableCli(world, 'succeed')
+
+  // Act
+  const notUpdated = await panda(world, ['update'], {
+    command: current.command,
+    env: current.env,
+    tty: true,
+  })
+  const updated = await panda(world, ['update'], {
+    command: outdated.command,
+    env: outdated.env,
+    tty: true,
+  })
+
+  // Assert
+  expect(notUpdated.stdout).toContain('hello skipped:')
+  expect(notUpdated.stdout).toContain('Run `panda update`.')
+  expect(updated.stdout).toContain('hello skipped:')
+  expect(updated.stdout).toContain('Run `panda outdated` to check it again.')
+  expect(updated.stdout).not.toContain('Run `panda update`.')
+})
+
+// The standalone binary is never a local build.
+test.skipIf(pandaCommand().kind === 'binary')(
+  'panda upgrade says why Pandabrew itself could not be updated from a local build',
+  async () => {
+    // Arrange
+    const world = await withRegistry(await createWorld())
+    await mkdir(world.buildDir, { recursive: true })
+
+    // Act
+    const result = await panda(world, ['upgrade'], {
+      tty: true,
+      env: { PANDABREW_NO_SELF_UPDATE: '0' },
+    })
+
+    // Assert
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain('Pandabrew skipped: running from a local build')
+  },
+)
 
 test('panda update works before a Registry is registered', async () => {
   // Arrange

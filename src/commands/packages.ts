@@ -133,10 +133,9 @@ async function runUpdate(runtime: Runtime) {
   const tokenLookup = await lookupToken(runtime)
   const self = await checkSelf(runtime, tokenLookup)
   if (self.status === 'failed') throw new PandaError(self.code, self.message, { hint: self.hint })
-  if (self.status === 'skipped') runtime.reporter.note(`Pandabrew skipped: ${self.reason}`)
   if (self.status === 'current')
     runtime.reporter.success(`Pandabrew ${self.version} is already up to date`)
-  return { self, outdated: await reportOutdated(runtime, tokenLookup) }
+  return { self, ...(await reportOutdated(runtime, tokenLookup, self.status === 'updated')) }
 }
 
 /** Looks for a newer Pandabrew, installs it, and remembers when it looked. */
@@ -144,6 +143,7 @@ async function checkSelf(runtime: Runtime, tokenLookup: TokenLookup): Promise<Se
   const self = await updateSelf(
     selfUpdateContext(runtime, tokenLookup.ok ? tokenLookup.token : undefined),
   )
+  if (self.status === 'skipped') runtime.reporter.note(`Pandabrew skipped: ${self.reason}`)
   // After a failure the next `panda upgrade` has to look again.
   if (self.status === 'updated' || self.status === 'current')
     await recordUpdateCheck(runtime.paths.updateCheckFile)
@@ -169,23 +169,33 @@ async function autoUpdate(
  *
  * `panda update` has done its work by then, so a Registry that is missing or cannot be read does not fail it.
  *
- * @returns The outdated Packages, or `undefined` when they could not be checked.
+ * @param justUpdated - Whether Pandabrew was replaced by a newer version in this run.
+ * @returns The outdated Packages and those that could not be checked, or `undefined` without a readable Registry.
  */
-async function reportOutdated(runtime: Runtime, tokenLookup: TokenLookup) {
+async function reportOutdated(runtime: Runtime, tokenLookup: TokenLookup, justUpdated: boolean) {
   try {
     const registry = await openRegistry(runtime, tokenLookup)
-    const { outdated } = await findOutdated({
+    const report = await findOutdated({
       registry,
       receipts: runtime.receipts,
       host: runtime.host,
     })
+    const { outdated } = report
+    // This run is still the old version: the new one may be able to read the Manifest.
+    const skipped = report.skipped.map(({ name, reason }) => ({
+      name,
+      reason: justUpdated
+        ? reason.replace('Run `panda update`.', 'Run `panda outdated` to check it again.')
+        : reason,
+    }))
+    for (const entry of skipped) runtime.reporter.warn(`${entry.name} skipped: ${entry.reason}`)
     if (outdated.length > 0) {
       const count = `${outdated.length} outdated ${outdated.length === 1 ? 'Package' : 'Packages'}`
       runtime.reporter.note(
         `You have ${count} installed. Upgrade with \`panda upgrade\` or list with \`panda outdated\`.`,
       )
     }
-    return outdated
+    return { outdated, skipped }
   } catch (error) {
     if (!(error instanceof PandaError)) throw error
     // Without a Registry there is nothing to check yet.
@@ -215,8 +225,9 @@ async function runUpgrade(
     await upgradePackages(installContext(runtime, registry), names, { ...options, progress })
   } catch (error) {
     // Nothing has happened that the plain error would hide.
-    if (names.length > 0 && updatedVersion === undefined && progress.upgraded.length === 0)
-      throw error
+    const untouched =
+      progress.upgraded.length + progress.failed.length + progress.skipped.length === 0
+    if (names.length > 0 && updatedVersion === undefined && untouched) throw error
     const partial = suggestRerunOnManifestError(progress, updatedVersion)
     return { ...selfResult, ...reportStoppedUpgrade(runtime, error, partial, updatedVersion) }
   }

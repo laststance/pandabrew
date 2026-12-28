@@ -44,7 +44,7 @@ Or with npm (Node.js 24 or later):
 npm install -g pandabrew
 ```
 
-Both give you `panda`; `pandabrew` is the same command under a longer name. The script puts a standalone binary into `~/.local/bin`; update it later with `panda update`.
+Both give you `panda`; `pandabrew` is the same command under a longer name. The script puts a standalone binary into `~/.local/bin`; update it later with `panda update` (`panda --update` in versions before 0.4.0).
 
 ## Quick start
 

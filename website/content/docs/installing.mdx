@@ -31,7 +31,7 @@ panda upgrade tableminus
 
 `panda update` replaces the standalone binary with the one from GitHub Releases, or updates a global install through npm, pnpm or Bun. It changes no Package, but says how many are outdated. It also works before a Registry is registered.
 
-`panda upgrade` runs that update first when the last one is more than 24 hours old, also when you name Packages. Set `PANDABREW_NO_SELF_UPDATE=1` to turn this off. If Pandabrew cannot be updated, you get a warning and the Packages are upgraded all the same.
+`panda upgrade` first looks for a newer Pandabrew and installs it when the last check was more than 24 hours ago, also when you name Packages. A check that finds nothing newer counts too. Set `PANDABREW_NO_SELF_UPDATE=1` to turn this off. If Pandabrew cannot be updated, you get a warning and the Packages are upgraded all the same.
 
 Without names, `panda upgrade` lists what it would upgrade and asks once before it starts. `--yes` (`-y`) skips that question, and a script is not asked.
 

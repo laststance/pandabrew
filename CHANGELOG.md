@@ -5,7 +5,7 @@
 `panda update` and `panda upgrade` work as `brew update` and `brew upgrade` do.
 
 - `panda update` (alias `up`) updates Pandabrew itself and says how many installed Packages are outdated. It changes no Package.
-- The `--update` option is gone. Use `panda update`.
+- The `--update` option is gone. Use `panda update`. To get this version from an earlier one, run `panda --update` or `panda upgrade` once.
 - `panda upgrade` upgrades Packages. It updates Pandabrew first only when the last check is more than 24 hours old, now also when you name Packages. `PANDABREW_NO_SELF_UPDATE=1` still turns this off.
 - In a terminal, `panda upgrade` without names lists what it would upgrade and asks once. `--yes` (`-y`) skips the question; a script is not asked.
 - When Pandabrew cannot be updated during `panda upgrade`, you get a warning and the exit code is about the Packages only. Before, the command exited with 1.
