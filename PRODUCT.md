@@ -59,7 +59,7 @@ Coding agents use the same CLI through `--json`, skills and MCP.
 ## Evidence on Hand
 
 - Real terminal output of `panda publish`, `install`, `list` and `search`, captured from the working CLI.
-- A real Registry (`laststance/pandabrew-registry`); it is private, so the site shows its shape with made-up Packages, not its content.
+- A real Registry (`ryota-murakami/pandabrew-registry`); it is private, so the site shows its shape with made-up Packages, not its content.
 - No users other than the owner, no testimonials, no benchmarks against other tools: none may be invented.
 
 ## Product Principles

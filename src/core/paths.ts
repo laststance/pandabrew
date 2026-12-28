@@ -3,7 +3,7 @@ import path from 'node:path'
 
 /** Every place on this Mac that Pandabrew reads or writes. */
 export type PandaPaths = {
-  /** Pandabrew's own folder: configuration, Receipts and the files of installed Bins. */
+  /** Pandabrew's own folder, `~/.config/.pandabrew`: configuration, Receipts and the files of installed Bins. */
   home: string
   /** The file that holds the registered Registry. */
   configFile: string
@@ -45,7 +45,8 @@ export function resolvePaths(
   env: Record<string, string | undefined> = process.env,
   homeDir: string = os.homedir(),
 ): PandaPaths {
-  const home = path.resolve(env.PANDABREW_HOME || path.join(homeDir, '.pandabrew'))
+  // Inside `.config`, so that Pandabrew adds nothing to the home folder itself.
+  const home = path.resolve(env.PANDABREW_HOME || path.join(homeDir, '.config', '.pandabrew'))
   return {
     home,
     configFile: path.join(home, 'config.json'),

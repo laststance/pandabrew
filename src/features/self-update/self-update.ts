@@ -32,6 +32,7 @@ import { PandaError, errorMessage } from '../../core/errors.ts'
 import type { PandaErrorCode } from '../../core/errors.ts'
 import { exec } from '../../core/exec.ts'
 import { clampIdleTimeout, createIdleGuard, toDownloadError } from '../../core/idle.ts'
+import { resolvePaths } from '../../core/paths.ts'
 import type { Reporter } from '../../core/reporter.ts'
 
 const DEFAULT_REPOSITORY = 'laststance/pandabrew'
@@ -164,7 +165,7 @@ export type SelfUpdateContext = {
   githubToken?: string | undefined
   /** Base URL of the npm registry; defaults to env overrides or `https://registry.npmjs.org`. */
   npmRegistryUrl?: string | undefined
-  /** Shared folder for package-manager update locks; defaults to `~/.pandabrew/locks`. */
+  /** Shared folder for package-manager update locks; defaults to `~/.config/.pandabrew/locks`. */
   locksDir?: string | undefined
   /** Milliseconds a binary download may sit idle with no bytes moving before aborting. */
   idleTimeoutMs?: number | undefined
@@ -1601,7 +1602,8 @@ async function packageManagerLockPath(globalRoot: string, locksDir?: string): Pr
   if (parentWritable) {
     return path.join(parentDir, '.pandabrew-self-update.lock')
   }
-  const fallbackDir = path.join(os.homedir(), '.pandabrew', 'locks')
+  // The default folder even when PANDABREW_HOME is set: every updater has to find the same lock.
+  const fallbackDir = path.join(resolvePaths({}).home, 'locks')
   await mkdir(fallbackDir, { recursive: true })
   const hash = createHash('sha256').update(path.resolve(globalRoot)).digest('hex').slice(0, 16)
   return path.join(fallbackDir, `self-update-${hash}.lock`)

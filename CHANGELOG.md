@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+Pandabrew keeps its files in `~/.config/.pandabrew` and adds nothing to your home folder itself.
+
+- Settings, Receipts and the files of Bins are now in `~/.config/.pandabrew` instead of `~/.pandabrew`. `PANDABREW_HOME` still chooses another folder.
+- An existing `~/.pandabrew` is not moved. To keep using it where it is, set `PANDABREW_HOME=~/.pandabrew`. To start over in the new folder, run `panda registry set <owner/repo>` and install your Packages again with `panda install <package> --force`.
+
 ## 0.2.0
 
 Pandabrew updates itself during `panda upgrade` and can remove published Artifacts with `panda unpublish`.

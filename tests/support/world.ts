@@ -92,7 +92,7 @@ export function fakePrompter(...answers: boolean[]): FakePrompter {
 
 /**
  * Sets up everything a use-case test needs: a fake GitHub with one Registry, and
- * temporary folders standing in for `~/.pandabrew`, `/Applications`, the bin folder and the Trash.
+ * temporary folders standing in for `~/.config/.pandabrew`, `/Applications`, the bin folder and the Trash.
  *
  * Files really move and archives are really packed; only GitHub and the question of
  * which apps are running are faked. Everything is removed when the test ends.
